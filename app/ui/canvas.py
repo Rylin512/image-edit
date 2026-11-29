@@ -230,10 +230,18 @@ class CanvasView(QGraphicsView):
         return QRectF(self._pixmap_item.boundingRect())
 
     # -- cropping --------------------------------------------------------
-    def begin_crop(self, aspect_ratio: float | None = None) -> None:
+    def begin_crop(
+        self,
+        aspect_ratio: float | None = None,
+        *,
+        initial: QRectF | None = None,
+        accept_label: str | None = None,
+    ) -> None:
         """Fit the image and show the crop overlay.
 
         ``aspect_ratio`` locks width / height; ``None`` enables free cropping.
+        ``initial`` seeds the selection (empty rectangle = draw it yourself),
+        and ``accept_label`` renames the confirm button.
         """
         if not self.has_image:
             return
@@ -241,7 +249,11 @@ class CanvasView(QGraphicsView):
         self.finish_animations()
         self._fit_now()
         self._crop_active = True
-        self._crop_overlay.start(aspect_ratio)
+        self._crop_overlay.start(
+            aspect_ratio,
+            initial=initial,
+            accept_label=accept_label,
+        )
 
     def cancel_crop(self) -> None:
         if self._crop_active:
