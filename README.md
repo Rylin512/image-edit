@@ -4,12 +4,13 @@
 ![Version](https://img.shields.io/badge/version-0.3.0-5b8cff)
 ![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)
 ![PySide6](https://img.shields.io/badge/PySide6-6.7%2B-41CD52?logo=qt&logoColor=white)
+![OpenGL](https://img.shields.io/badge/GPU-OpenGL%203.3%2B-5586A4?logo=opengl&logoColor=white)
 ![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?logo=windows&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-2ea44f)
 
-**基于 Python 与 PySide6 的桌面图片编辑器**：平滑缩放平移、旋转镜像、自由与比例裁剪、可撤销的编辑流水线，以及一键打包的 Windows 便携版与安装包。
+**基于 Python 与 PySide6 的桌面图片编辑器**：平滑缩放平移、旋转镜像、自由与比例裁剪、色彩与降噪处理（默认走 GPU 着色器）、可撤销的编辑流水线，以及一键打包的 Windows 便携版与安装包。
 
-image-edit 把「读图 → 编辑 → 保存」做成一个可直接交付的桌面程序。核心图像操作是纯粹的 `QImage -> QImage` 函数，界面通过统一的撤销栈把它们串起来；画布只改变换、不重采样像素，因此缩放和平移始终顺滑。新增功能通常只需要写一个纯函数，再挂到菜单或工具栏上。
+image-edit 把「读图 → 编辑 → 保存」做成一个可直接交付的桌面程序。核心图像操作是纯粹的 `QImage -> QImage` 函数，界面通过统一的撤销栈把它们串起来；画布只改变换、不重采样像素，因此缩放和平移始终顺滑。计算密集的操作默认交给离屏 OpenGL 着色器执行，驱动不可用时自动回到同一套纯函数实现。新增功能通常只需要写一个纯函数，再挂到菜单或工具栏上。
 
 ## 目录
 
@@ -33,8 +34,9 @@ image-edit 把「读图 → 编辑 → 保存」做成一个可直接交付的�
 
 这是一个「基础扎实、继续长功能」的图片编辑器：
 
-- **能用的编辑器**：打开 PNG / JPEG / BMP / WebP / GIF / TIFF，旋转、镜像、裁剪，原子保存为 PNG / JPEG / WebP / BMP / TIFF。
-- **可扩展的骨架**：`core / ui / utils` 分层；图像操作用纯函数表达，撤销、菜单、快捷键、状态栏刷新都由框架代劳。
+- **能用的编辑器**：打开 PNG / JPEG / BMP / WebP / GIF / TIFF，旋转、镜像、裁剪、调尺寸、调色、降噪、均衡化，原子保存为 PNG / JPEG / WebP / BMP / TIFF。
+- **默认走 GPU**：色彩调整与降噪在离屏 OpenGL 着色器里完成，12 MP 上的中值降噪从 1.6 s 降到 36 ms；没有可用驱动时自动回退到同一套 CPU 实现。
+- **可扩展的骨架**：`core / ui / utils` 分层；图像操作用纯函数表达，撤销、菜单、快捷键、状态栏刷新都由框架代劳；新增操作可以先只写 CPU 版本。
 - **可交付的桌面应用**：`run.bat` 一键建环境并启动；PyInstaller 生成免安装便携版；Inno Setup 生成当前用户安装包；CI 在 Windows 上自动产出 zip 与安装程序。
 
 界面为深色主题，工具栏图标由代码绘制、不依赖外部图标包；窗口大小、工具栏位置与上次打开目录都会被记住。
@@ -48,8 +50,8 @@ image-edit 把「读图 → 编辑 → 保存」做成一个可直接交付的�
 | 旋转与镜像 | 左右 90°、180°、水平/垂直镜像；90° 整数倍变换不重采样像素 |
 | 调整尺寸 | 按像素修改宽高，可锁定比例，平滑重采样 |
 | 调色 | 灰度、反色，以及亮度/对比度/饱和度/自然饱和度四项滑杆，全部实时预览 |
-| 降噪 | 均值、高斯、中值三种 3×3 模式，全部走 Qt 合成，不占用 Python 逐像素循环 |
-| 均衡化 | 按累计直方图拉伸色调，低对比照片一键改善 |
+| 降噪 | 均值、高斯、中值三种 3×3 模式；GPU 下为 GLSL 着色器，无 GPU 时走 Qt 合成的 CPU 实现 |
+| 均衡化 | 逐通道累计直方图拉伸，低对比照片一键改善 |
 | 直方图 | 右上角 RGB 分布浮层，随图片实时更新 |
 | 硬件加速 | 默认开启的 OpenGL 视口 + GPU 计算管线；驱动不支持时自动回退软件渲染 |
 | 裁剪 | 自由裁剪与 7 种常用比例；拖动新建、八向控制点缩放、方向键微调、尺寸角标实时显示 |
@@ -73,33 +75,51 @@ flowchart TD
     WIN --> DOC["core/document.py<br/>ImageDocument"]
     WIN --> UNDO["core/commands.py<br/>QUndoStack"]
     WIN --> CANVAS["ui/canvas.py<br/>CanvasView"]
-    CANVAS --> CROP["ui/crop.py<br/>CropOverlay"]
+    WIN --> DIALOGS["ui/image_dialogs.py<br/>调整尺寸 · 色彩调整"]
     WIN --> ACT["ui/actions.py<br/>ActionRegistry"]
-    UNDO --> OPS["core/image_ops.py<br/>纯函数 QImage → QImage"]
-    OPS --> DOC
+    CANVAS --> CROP["ui/crop.py<br/>CropOverlay"]
+    CANVAS --> HIST["ui/histogram.py<br/>RGB 直方图浮层"]
+    CANVAS -. 视图可选 .-> GLVIEW["QOpenGLWidget 视口<br/>GPU 合成"]
+    DIALOGS --> PIPE
+    UNDO --> PIPE["core/pipeline.py<br/>ImagePipeline：GPU / CPU 分派"]
+    PIPE --> GPU["core/gpu_pipeline.py<br/>离屏 OpenGL · GLSL 着色器"]
+    PIPE --> OPS["core/image_ops.py<br/>纯函数：旋转 / 裁剪 / 调色 / 均衡化"]
+    PIPE --> FILT["core/filters.py<br/>均值 / 高斯 / 中值降噪"]
+    GPU -. 驱动不可用 .-> OPS
+    GPU -. 驱动不可用 .-> FILT
+    PIPE -->|"QImage"| DOC
     DOC --> FILES["utils/files.py<br/>格式、过滤器与扩展名"]
     DOC --> DISK[("磁盘文件<br/>QSaveFile 原子写入")]
     CROP --> OPS
 ```
+
+启动时 `ImagePipeline` 探测离屏 OpenGL 上下文：可用则把色彩调整、灰度、反色、均衡化、三种降噪分派给着色器，画布也换成 OpenGL 视口；不可用则整条链路留在 CPU，行为与原实现完全一致。旋转、镜像、裁剪、缩放始终在 CPU——它们受限于内存拷贝而非算术。
 
 ### 关键对象
 
 | 对象 | 职责 |
 |---|---|
 | `ImageDocument` | 持有 `QImage`、路径与脏标记；加载时应用 EXIF 方向，保存时原子写入；发出 `imageChanged / pathChanged / modifiedChanged` |
-| `CanvasView` | 显示图片；光标锚点缩放、左/中键平移、打开淡入、拖放高亮；提供裁剪模式与坐标映射 |
+| `CanvasView` | 显示图片；光标锚点缩放、左/中键平移、打开淡入、拖放高亮；提供裁剪模式与坐标映射；可切换 OpenGL 视口 |
 | `CropOverlay` | 覆盖在视口上的裁剪选区：拖动新建、移动、八向缩放、比例锁定、尺寸角标与快捷键提示 |
-| `image_ops` | 无状态的旋转、镜像、裁剪函数，可直接测试与复用 |
+| `ImagePipeline` | 按操作分派 GPU / CPU；首次 GPU 失败即整会话回退，并保证该次调用有正确结果 |
+| `GpuPipeline` | 离屏 GL 3.3 上下文、FBO 与着色器缓存；把 `QImage` 上传为纹理、着色后回读 |
+| `image_ops` | 无状态纯函数：旋转、镜像、裁剪、缩放、调色、均衡化、直方图 |
+| `filters` | 基于 Qt 合成模式的均值 / 高斯 / 中值降噪，无 Python 逐像素循环 |
 | `ImageOperationCommand` | 把 `QImage -> QImage` 操作变成可撤销命令，只保留一份「操作前」快照 |
 | `ActionRegistry` | 创建/登记 `QAction`，声明式挂到菜单、子菜单与工具栏 |
-| `MainWindow` | 组装以上对象，负责打开/保存/关闭确认与窗口状态持久化 |
+| `AdjustDialog` / `ResizeDialog` | 参数收集；色彩对话框为**非模态**，拖动滑杆即实时预览 |
+| `HistogramView` | 右上角 RGB 分布浮层，按 256 px 采样重算，跳过鼠标事件 |
+| `MainWindow` | 组装以上对象，负责打开/保存/关闭确认、预览编排与窗口状态持久化 |
 
 ### 设计原则
 
 - **纯函数做变换**：图像操作不碰控件、不读全局状态，输入输出都是 `QImage`；可单测、可复用、可组合。
+- **GPU 只是加速路径**：软件实现是唯一事实来源，GPU 版本必须与它逐像素对齐（本仓库实测最大差值 0–5），并且任何失败都能回退。
 - **撤销只存一份快照**：命令保留操作前的图像，重做时重新计算，内存约为两张图而不是三张。
 - **画布只改变换**：缩放、平移和动画只更新 `QGraphicsPixmapItem` 的浮点变换与透明度，不重建像素。
-- **界面与核心解耦**：核心模块不导入窗口；测试在 Qt `offscreen` 平台上无显示器运行。
+- **预览不改文档**：拖动滑杆时只在缩小副本上计算并临时替换画布，确定时才写回文档并入撤销栈。
+- **界面与核心解耦**：核心模块不导入窗口；测试在 Qt `offscreen` 平台上无显示器运行，GPU 分支在这种环境下被显式跳过。
 - **失败可见**：未捕获异常写入日志并弹窗，保存失败给出具体路径，而不是静默退出。
 
 ## 快速开始
@@ -111,6 +131,7 @@ flowchart TD
 | 操作系统 | Windows 10 / 11（推荐；便携版与安装包仅支持 Windows x64）；Linux / macOS 可源码运行 |
 | Python | 3.12 及以上（源码模式与打包均需要） |
 | 依赖 | PySide6 6.7+（首次启动自动安装，需要联网） |
+| 显卡（可选） | OpenGL 3.3 及以上可获得硬件加速；远程桌面、虚拟机和旧驱动会自动回退软件渲染 |
 | 权限 | 普通用户即可，安装包按当前用户安装，无需管理员权限 |
 
 ### 方式一：使用打包产物
@@ -313,6 +334,35 @@ window.actions.add_to_toolbar(toolbar, "edit.invert")
 
 新动作的启用/禁用状态由功能模块自行维护；内置动作的启用逻辑在 `MainWindow._update_action_states()`。
 
+### 添加一个 GPU 实现（可选）
+
+新操作只需要先写 CPU 版本就能用。想让它吃到 GPU，再补两处：
+
+```python
+# 1) app/core/gpu_pipeline.py：加一段片元着色器 + 一个方法
+_MY_OP = _COMMON + """
+uniform float strength;
+void main() {
+    vec3 c = source_pixel();
+    fragColor = vec4(c * strength, 1.0);
+}
+"""
+
+class GpuPipeline:
+    def my_op(self, image, strength: float) -> QImage:
+        return self._render(_MY_OP, image, {"strength": strength})
+
+# 2) app/core/pipeline.py：在 ImagePipeline 里分派，CPU 版本作为回退
+    def my_op(self, image, strength: float):
+        return self._call(GpuPipeline.my_op, image_ops.my_op, image, strength)
+```
+
+约定：
+
+- 着色器里用 `source_pixel()` 取源像素（已处理上下翻转），用 `grey_level()` 取灰度（与 Qt 的线性光换算一致）；
+- 采样必须配 `ClampToEdge`，否则边界会绕回对侧；
+- 加一条与 CPU 版本逐像素比对的测试（写法见 `tests/test_pipeline.py`），差值应控制在 0–2。
+
 ### 添加画布工具
 
 `CanvasView` 已经隔离好缩放、平移与坐标映射，`ui/crop.py` 是一个完整示例：
@@ -451,6 +501,9 @@ exe 未签名。可点击「更多信息 → 仍要运行」，或自行构建�
 - 撤销栈最多 20 步，每步保存一张完整快照；超大图片连续编辑时内存随步数增长。
 - 图片加载是同步的，超大文件会短暂阻塞界面。
 - 只有 Windows 有打包脚本与 CI 产物；Linux/macOS 以源码运行为主。
+- GPU 管线只覆盖计算密集的操作；旋转、镜像、裁剪、缩放仍在 CPU，因此这几步在大图上仍受内存带宽限制。
+- OpenGL 上下文不可用（远程桌面、虚拟机、旧驱动、无头环境）时自动回退软件渲染，此时 12 MP 上的降噪与调色会明显变慢。
+- 色彩预览期间画布显示的是缩小副本，确定后才写入全分辨率结果；高倍率下预览会略软。
 
 ## 路线图
 
