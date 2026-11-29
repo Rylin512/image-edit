@@ -9,6 +9,18 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+formats = [
+    "Pillow>=11.3",
+]
+raw = [
+    "rawpy>=0.21",
+    "numpy>=1.26",
+]
+all = [
+    "Pillow>=11.3",
+    "rawpy>=0.21",
+    "numpy>=1.26",
+]
 dev = [
     "black==26.10.1",
     "ruff==0.17.2",

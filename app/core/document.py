@@ -6,8 +6,9 @@ import logging
 from pathlib import Path
 
 from PySide6.QtCore import QIODevice, QObject, QSaveFile, Signal
-from PySide6.QtGui import QImage, QImageIOHandler, QImageReader
+from PySide6.QtGui import QImage
 
+from app.core import formats
 from app.core.exif import ExifMetadata, embed_exif, read_exif, supports_exif_write
 from app.utils.files import save_format_for_path
 
@@ -34,6 +35,7 @@ class ImageDocument(QObject):
         self._path: Path | None = None
         self._modified = False
         self._exif: ExifMetadata | None = None
+        self._last_error = ""
 
     @property
     def image(self) -> QImage:
@@ -56,6 +58,11 @@ class ImageDocument(QObject):
         return self._exif
 
     @property
+    def last_error(self) -> str:
+        """Why the last load failed, in a form worth showing to the user."""
+        return self._last_error
+
+    @property
     def display_name(self) -> str:
         return self._path.name if self._path is not None else "未命名"
 
@@ -65,24 +72,27 @@ class ImageDocument(QObject):
         The document is left untouched when reading fails.
         """
         target = Path(path)
-        reader = QImageReader(str(target))
-        reader.setAutoTransform(True)
-        # Ask before reading: the transformations Qt will apply decide whether
-        # the orientation tag still describes the pixels we are about to store.
-        transformed = reader.transformation() != QImageIOHandler.Transformation.TransformationNone
-        image = reader.read()
-        if image.isNull():
-            logger.warning("Could not load image: %s (%s)", target, reader.errorString())
+        result = formats.load_image(target)
+        if result.image.isNull():
+            self._last_error = result.error or "无法读取图片"
+            logger.warning("Could not load image: %s (%s)", target, result.error)
             return False
 
         metadata = read_exif(target)
-        if metadata is not None and transformed:
+        if metadata is not None and result.orientation_applied:
             metadata.normalize_orientation()
+        self._last_error = ""
         self._set_path(target)
         self.set_exif(metadata)
-        self._set_image(image)
+        self._set_image(result.image)
         self.set_modified(False)
-        logger.info("Loaded image: %s (%d x %d)", target, image.width(), image.height())
+        logger.info(
+            "Loaded image: %s (%d x %d) via %s",
+            target,
+            result.image.width(),
+            result.image.height(),
+            result.decoder,
+        )
         return True
 
     def set_exif(self, metadata: ExifMetadata | None) -> None:

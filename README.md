@@ -1,7 +1,7 @@
 # image-edit
 
 [![CI](https://github.com/Rylin512/image-edit/actions/workflows/ci.yml/badge.svg)](https://github.com/Rylin512/image-edit/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.5.0-5b8cff)
+![Version](https://img.shields.io/badge/version-0.6.0-5b8cff)
 ![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)
 ![PySide6](https://img.shields.io/badge/PySide6-6.7%2B-41CD52?logo=qt&logoColor=white)
 ![OpenGL](https://img.shields.io/badge/GPU-OpenGL%203.3%2B-5586A4?logo=opengl&logoColor=white)
@@ -34,7 +34,8 @@ image-edit 把「读图 → 编辑 → 保存」做成一个可直接交付的�
 
 这是一个「基础扎实、继续长功能」的图片编辑器：
 
-- **能用的编辑器**：打开 PNG / JPEG / BMP / WebP / GIF / TIFF，旋转、镜像、裁剪、调尺寸、调色、降噪、均衡化，读写 EXIF 元数据，拖动/缩放/旋转文字框，原子保存为 PNG / JPEG / WebP / BMP / TIFF。
+- **能用的编辑器**：打开 PNG / JPEG / BMP / WebP / GIF / TIFF，旋转、镜像、裁剪、调尺寸、调色、降噪、均衡化，读写 EXIF 元数据，拖动/缩放/旋转文字框，按参数有损/无损压缩导出，原子保存为 PNG / JPEG / WebP / BMP / TIFF。
+- **可插拔的格式**：装了可选组件就能直接打开 DNG / CR2 / ARW / NEF 等相机 RAW，以及 HEIF / AVIF / JPEG XL / PSD / JPEG 2000 等扩展格式；解码器与压缩编码器都有注册表，新增格式只需注册一个插件。
 - **默认走 GPU**：色彩调整与降噪在离屏 OpenGL 着色器里完成，12 MP 上的中值降噪从 1.6 s 降到 36 ms；没有可用驱动时自动回退到同一套 CPU 实现。
 - **可扩展的骨架**：`core / ui / utils` 分层；图像操作用纯函数表达，撤销、菜单、快捷键、状态栏刷新都由框架代劳；新增操作可以先只写 CPU 版本。
 - **可交付的桌面应用**：`run.bat` 一键建环境并启动；PyInstaller 生成免安装便携版；Inno Setup 生成当前用户安装包；CI 在 Windows 上自动产出 zip 与安装程序。
@@ -45,7 +46,7 @@ image-edit 把「读图 → 编辑 → 保存」做成一个可直接交付的�
 
 | 能力 | 说明 |
 |---|---|
-| 打开与拖放 | 文件对话框或拖入窗口打开；支持 PNG、JPEG、BMP、WebP、GIF、TIFF |
+| 打开与拖放 | 文件对话框或拖入窗口打开；内置 PNG、JPEG、BMP、WebP、GIF、TIFF、ICO、PPM、TGA、SVG，安装可选组件后支持相机 RAW 与更多容器格式 |
 | 平滑画布 | 滚轮以光标为锚点缓动缩放（1%–3200%），左键或中键拖拽平移，支持适应窗口与 100% |
 | 旋转与镜像 | 左右 90°、180°、水平/垂直镜像；90° 整数倍变换不重采样像素 |
 | 调整尺寸 | 按像素修改宽高，可锁定比例，平滑重采样 |
@@ -56,6 +57,8 @@ image-edit 把「读图 → 编辑 → 保存」做成一个可直接交付的�
 | 打码遮挡 | 框选一块区域做像素化，把号码、门牌糊掉 |
 | 添加文字 | 画布上的文字框可自由拖动、四角缩放、任意旋转；字体、字号、颜色、不透明度实时可调，确认后带描边烘焙进图片 |
 | 按体积导出 | 输入目标大小，二分搜索 JPEG 质量后导出 |
+| 压缩导出 | 有损/无损两种模式，参数随格式动态生成；JPEG 质量/渐进/优化/色度采样，WebP 质量或无损/压缩强度，PNG 压缩级别，TIFF LZW/Deflate；实时估算导出体积 |
+| 格式插件 | 解码器与编码器都是注册表：可选 rawpy 读取各品牌 RAW/DNG；Pillow 提供 AVIF、PSD、JPEG 2000 等，pillow-heif / pillow-jxl-plugin 补上 HEIF 与 JPEG XL；第三方模块也能注册新格式 |
 | 直方图 | 右上角 RGB 分布浮层，随图片实时更新 |
 | 硬件加速 | 默认开启的 OpenGL 视口 + GPU 计算管线；驱动不支持时自动回退软件渲染 |
 | 裁剪 | 自由裁剪与 7 种常用比例；拖动新建、八向控制点缩放、方向键微调、尺寸角标实时显示 |
@@ -82,6 +85,7 @@ flowchart TD
     WIN --> CANVAS["ui/canvas.py<br/>CanvasView"]
     WIN --> DIALOGS["ui/image_dialogs.py<br/>调整尺寸 · 色彩调整"]
     WIN --> EXIFD["ui/exif_dialog.py<br/>EXIF 查看与编辑"]
+    WIN --> COMPRESS["ui/compress_dialog.py<br/>压缩参数与体积估算"]
     WIN --> ACT["ui/actions.py<br/>ActionRegistry"]
     CANVAS --> CROP["ui/crop.py<br/>CropOverlay"]
     CANVAS --> TEXTTOOL["ui/text_tool.py<br/>文字框：拖动 · 缩放 · 旋转"]
@@ -95,12 +99,16 @@ flowchart TD
     GPU -. 驱动不可用 .-> OPS
     GPU -. 驱动不可用 .-> FILT
     PIPE -->|"QImage"| DOC
-    DOC --> FILES["utils/files.py<br/>格式、过滤器与扩展名"]
+    DOC --> FILES["utils/files.py<br/>动态过滤器 · 原子写入"]
     DOC --> EXIFM["core/exif.py<br/>纯标准库：EXIF 解析 · 编辑 · 写入"]
+    DOC --> FORMATS["core/formats.py<br/>解码注册表 · Qt / RAW / Pillow"]
     DOC --> DISK[("磁盘文件<br/>QSaveFile 原子写入")]
+    COMPRESS --> CODECS["core/codecs.py<br/>编码注册表 · 有损 / 无损参数"]
     EXIFD --> EXIFM
     CROP --> OPS
     TEXTTOOL --> OPS
+    FORMATS -. 可选组件 .-> EXTMOD["rawpy · Pillow · pillow-heif"]
+    CODECS -. 可选组件 .-> EXTMOD
 ```
 
 启动时 `ImagePipeline` 探测离屏 OpenGL 上下文：可用则把色彩调整、灰度、反色、均衡化、三种降噪分派给着色器，画布也换成 OpenGL 视口；不可用则整条链路留在 CPU，行为与原实现完全一致。旋转、镜像、裁剪、缩放始终在 CPU——它们受限于内存拷贝而非算术。
@@ -109,7 +117,9 @@ flowchart TD
 
 | 对象 | 职责 |
 |---|---|
-| `ImageDocument` | 持有 `QImage`、路径与脏标记；加载时应用 EXIF 方向，保存时原子写入；发出 `imageChanged / pathChanged / modifiedChanged` |
+| `ImageDocument` | 持有 `QImage`、路径与脏标记；通过 `formats` 解码、应用 EXIF 方向、原子保存；发出 `imageChanged / pathChanged / modifiedChanged` |
+| `formats` | 解码注册表：Qt 回退 + RAW / Pillow / HEIF 插件；动态生成打开过滤器与缺失依赖提示 |
+| `codecs` | 编码注册表：格式、有损/无损模式与参数；`qt` / `pillow` 两种后端，压缩对话框由其生成 |
 | `CanvasView` | 显示图片；光标锚点缩放、左/中键平移、打开淡入、拖放高亮；提供裁剪模式与坐标映射；可切换 OpenGL 视口 |
 | `CropOverlay` | 覆盖在视口上的裁剪选区：拖动新建、移动、八向缩放、比例锁定、尺寸角标与快捷键提示 |
 | `ImagePipeline` | 按操作分派 GPU / CPU；首次 GPU 失败即整会话回退，并保证该次调用有正确结果 |
@@ -120,6 +130,7 @@ flowchart TD
 | `ActionRegistry` | 创建/登记 `QAction`，声明式挂到菜单、子菜单与工具栏 |
 | `AdjustDialog` / `ResizeDialog` / `ExportDialog` | 参数收集；色彩对话框为**非模态**，拖动滑杆即实时预览 |
 | `TextToolDialog` / `TextOverlay` | 文字框属性与画布覆盖层；拖动、缩放、旋转都直接改同一个 `TextBox` |
+| `CompressDialog` | 压缩导出：按编码器动态生成参数控件，改参数后真实编码估算体积 |
 | `HistogramView` | 右上角 RGB 分布浮层，按 256 px 采样重算，跳过鼠标事件 |
 | `MainWindow` | 组装以上对象，负责打开/保存/关闭确认、预览编排与窗口状态持久化 |
 
@@ -141,7 +152,7 @@ flowchart TD
 |---|---|
 | 操作系统 | Windows 10 / 11（推荐；便携版与安装包仅支持 Windows x64）；Linux / macOS 可源码运行 |
 | Python | 3.12 及以上（源码模式与打包均需要） |
-| 依赖 | PySide6 6.7+（首次启动自动安装，需要联网） |
+| 依赖 | PySide6 6.7+（首次启动自动安装，需要联网）；RAW 与扩展格式见下方可选组件 |
 | 显卡（可选） | OpenGL 3.3 及以上可获得硬件加速；远程桌面、虚拟机和旧驱动会自动回退软件渲染 |
 | 权限 | 普通用户即可，安装包按当前用户安装，无需管理员权限 |
 
@@ -170,6 +181,22 @@ Windows 下双击根目录的 `run.bat`。
 run.bat --console        :: 附带控制台启动，方便看报错
 run.bat --prepare-only   :: 只准备虚拟环境，不启动应用
 ```
+
+### 可选组件：RAW 与扩展格式
+
+基础安装保持零额外依赖。需要相机 RAW 或更多容器时，在同一个环境里安装：
+
+```bash
+pip install -r requirements-optional.txt
+# 或者按需安装：
+pip install ".[formats]"   # Pillow：WebP 无损、TIFF LZW/Deflate、AVIF/PSD/JPEG 2000 等
+pip install ".[raw]"       # rawpy + numpy：DNG、CR2/CR3、ARW、NEF、RAF、ORF、RW2……
+pip install ".[all]"
+```
+
+- RAW 解码由 libraw（rawpy）完成，输出 8 位 sRGB；当前编辑流水线不是 16 位，专业调色请先在 RAW 工作流里完成。
+- HEIF/HEIC 需要 `pip install pillow-heif`，JPEG XL 需要 `pip install pillow-jxl-plugin`；安装后格式过滤器会自动出现对应分组。
+- 未安装依赖时打开对应文件会提示缺哪个组件；拖放仍然会识别后缀并给出同样的提示。
 
 ### 开发模式
 
@@ -266,6 +293,23 @@ python -m app
   - `Enter` 或右下角「应用裁剪」确认，`Esc` 或「取消」退出。
 - 选区始终被限制在图像范围内；与整图相同或为空的裁剪会被忽略并在状态栏提示。
 
+### 压缩导出
+
+`文件 → 压缩导出` 打开参数面板：
+
+- **格式与模式**：JPEG（有损）、WebP（有损；安装 Pillow 后增加无损）、PNG（无损）、TIFF（无损）、BMP（无损）。只有单模式的格式会在界面上锁定模式。
+- **参数**：由编码器声明自动生成。JPEG 有质量、渐进式、优化编码（Pillow 还提供色度采样）；WebP 有质量、压缩强度、无损开关；PNG 有压缩级别与优化；TIFF 可选 LZW / Deflate / 不压缩。
+- **体积估算**：改参数后约 0.2 秒在内存里真实编码一次，显示预计大小并与原文件比较。大图首次估算会短暂占用界面。
+- **导出副本**：先写同目录临时文件再原子替换目标，不改变原文件、不进入撤销栈。
+- **EXIF**：勾选「保留 EXIF 元数据」时写回 JPEG / PNG / WebP；TIFF/BMP 等容器不写入。
+
+### RAW 与扩展格式
+
+- 安装 `requirements-optional.txt`（或 `pip install .[all]`）后，打开对话框、拖放与格式过滤器会自动包含 RAW 与扩展格式。
+- RAW 由 rawpy/libraw 解码为 8 位 sRGB 视图，可以继续做裁剪、调色、压缩导出；`Ctrl+S` 会自动转为「另存为」，因为 RAW 本身不是可写目标。
+- HEIC/HEIF 与 JPEG XL 需要额外的 Pillow 插件；没安装时打开文件会提示缺哪个组件，而不是静默失败。
+- 解码器与编码器都是注册表，新增格式的写法见[扩展指南](#扩展指南)。
+
 ## 项目结构
 
 ```text
@@ -278,6 +322,8 @@ image-edit/
 │   │   ├── document.py      # ImageDocument：图片、路径、脏标记、EXIF、原子保存
 │   │   ├── commands.py      # QUndoStack 图像操作与 EXIF 编辑封装
 │   │   ├── exif.py          # 纯标准库 EXIF：解析、编辑、JPEG/PNG/WebP 写回
+│   │   ├── formats.py       # 解码注册表：Qt 回退 + RAW/Pillow/HEIF 插件与动态过滤器
+│   │   ├── codecs.py        # 编码注册表：有损/无损模式与参数，Qt / Pillow 后端
 │   │   ├── filters.py       # 降噪：均值 / 高斯 / 中值（Qt 合成，无 Python 逐像素循环）
 │   │   ├── gpu_pipeline.py  # 离屏 OpenGL 着色器实现同一批操作
 │   │   ├── pipeline.py      # GPU / CPU 调度与自动回退
@@ -291,15 +337,16 @@ image-edit/
 │   │   ├── image_dialogs.py # 调整尺寸、色彩调整对话框（后者带实时预览）
 │   │   ├── text_tool.py     # 文字框覆盖层与属性对话框：拖动 / 缩放 / 旋转 / 样式
 │   │   ├── exif_dialog.py   # EXIF 信息：拍摄参数只读，常用字段可编辑
+│   │   ├── compress_dialog.py # 压缩导出：动态参数、实时体积估算
 │   │   ├── actions.py       # ActionRegistry：声明式动作与菜单注册
 │   │   ├── icons.py         # QPainter 绘制的多倍率线性图标
 │   │   └── theme.py         # 深色主题、QSS、Windows 深色标题栏
 │   ├── utils/
-│   │   ├── files.py         # 打开/保存过滤器、格式与扩展名校验
+│   │   ├── files.py         # 动态打开过滤器、保存格式、原子写入与体积格式化
 │   │   ├── logging.py       # 1 MB × 3 滚动日志
 │   │   └── paths.py         # 应用数据目录、PyInstaller 资源路径
 │   └── resources/           # icon.png / icon.ico
-├── tests/                   # 183 个测试：文档、命令、图像操作、降噪、管线、EXIF、文字框、裁剪、画布、主窗口、启动
+├── tests/                   # 208 个测试：文档、命令、图像操作、降噪、管线、EXIF、文字框、格式、编码、压缩、裁剪、画布、主窗口、启动
 ├── scripts/
 │   ├── launch.py            # run.bat 的引导：虚拟环境、依赖哈希、启动
 │   └── make_icon.py         # 生成 PNG 与多尺寸 ICO
@@ -404,6 +451,72 @@ TextField("lens_make", "镜头厂商", 0xA433, exif_ifd=True)  # LensMake
 
 `ExifDialog` 会自动多出一行输入框，撤销、脏标记与保存写回都沿用现有流程。需要读写的标签如果不在 IFD0，把 `exif_ifd=True` 打开；注释类字段用 `comment=True`。
 
+### 添加一种图像格式
+
+解码器只负责把文件变成一张方向正确的 `QImage`。`module` 用来在不导入依赖的情况下判断可用性，缺失时过滤器会隐藏该格式，但拖放仍会给出安装提示：
+
+```python
+from pathlib import Path
+
+from PySide6.QtGui import QImage
+
+from app.core.formats import DecodeResult, Decoder, register_decoder
+
+
+def load_myformat(path: Path) -> DecodeResult:
+    image = QImage(str(path))  # 换成真正的解码调用
+    return DecodeResult(image, orientation_applied=False, decoder="myformat")
+
+
+register_decoder(
+    Decoder(
+        key="myformat",
+        label="MYFMT 图片",
+        suffixes=frozenset({".myfmt"}),
+        load=load_myformat,
+        module="myfmt_plugin",
+        hint="pip install myfmt-plugin",
+        priority=20,
+    )
+)
+```
+
+约定：
+
+- 返回的像素最好已经摆正；应用了方向元数据时把 `orientation_applied` 设为 `True`，文档会把 EXIF 方向标记归一化，避免二次旋转。
+- 同一后缀可以注册多个解码器，可用的优先，其余按 `priority` 排序。
+- 解码失败抛异常即可，窗口会把异常文本显示在打开失败的提示里。
+
+### 添加一种压缩编码
+
+编码器声明格式、后端、有损/无损模式及参数，压缩对话框会自动生成控件：
+
+```python
+from app.core.codecs import LOSSY, EncoderSpec, ModeSpec, ParamSpec, register_encoder
+
+register_encoder(
+    EncoderSpec(
+        key="mycodec",
+        label="MYCODEC",
+        suffix=".myc",
+        format_name="myc",
+        modes=(
+            ModeSpec(
+                LOSSY,
+                "有损压缩",
+                (ParamSpec("quality", "质量", "int", 80, 1, 100),),
+            ),
+        ),
+        backend="qt",  # QImageWriter；用 "pillow" 则交给 Pillow.save
+        module="",
+        hint="",
+        priority=0,
+    )
+)
+```
+
+`backend` 目前支持 `"qt"` 与 `"pillow"`；如果新编码器需要其他库，在 `app/core/codecs.py` 的 `encode_image` 里增加一个分支即可，界面与参数校验无需改动。
+
 ### 添加自定义命令
 
 如果操作不是「整图替换」（例如将来的图层增删），直接继承 `QUndoCommand` 并 `push` 到 `window.undo_stack` 即可。`ExifCommand` 就是一个例子：它保存编辑前后的完整元数据块。
@@ -411,6 +524,8 @@ TextField("lens_make", "镜头厂商", 0xA433, exif_ifd=True)  # LensMake
 ## 打包与发布
 
 打包只支持 Windows x64，需要 Python 3.12+。便携版脚本会在缺少时自行创建 `.venv`，安装包脚本复用同一个环境。
+
+> 默认产物只包含基础依赖。要把 RAW / 扩展格式一起打进安装包，先在构建用的 `.venv` 中安装 `requirements-optional.txt`，再运行打包脚本；PyInstaller 会把这些可选的 Python 包一起收集。
 
 ### 便携版（免安装）
 
@@ -526,7 +641,10 @@ exe 未签名。可点击「更多信息 → 仍要运行」，或自行构建�
 
 ## 已知限制
 
-- 保存会重新编码图片：JPEG、WebP 为有损格式（JPEG 质量 92）。EXIF 会写回 JPEG / PNG / WebP，ICC 与 XMP 仍不会保留；TIFF 与 BMP 可以读取 EXIF，但保存时不写入。
+- 普通保存会重新编码图片：JPEG、WebP 为有损格式（JPEG 质量 92）；「压缩导出」可以自定义质量与无损参数。EXIF 会写回 JPEG / PNG / WebP，ICC 与 XMP 仍不会保留；TIFF 与 BMP 可以读取 EXIF，但保存时不写入。
+- RAW 解码依赖可选的 rawpy/libraw，输出 8 位 sRGB，而不是 16 位线性数据；相机配置文件、镜头校正与高级降噪不会应用。RAW 只能导出为普通格式，不能写回 RAW。
+- 更多容器格式依赖可选 Pillow 或对应插件；未安装时对应文件无法打开。文档自身的「保存/另存为」仍只写 Qt 格式，扩展格式通过「压缩导出」写出。
+- 压缩体积估算与最终导出都会在界面线程完整编码一次；超大图片或 WebP 高压缩强度下可能停顿数秒。
 - 加载时按 EXIF 方向自动旋转，方向标记会归为 1；内嵌缩略图（IFD1）在重写 EXIF 时丢弃。
 - JPEG 不支持透明通道，保存前会提示确认。
 - 动图（GIF/WebP）只加载第一帧。

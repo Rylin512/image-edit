@@ -293,6 +293,7 @@ NEW_ACTIONS = (
     "image.text",
     "image.exif",
     "file.export_size",
+    "file.compress",
     "view.histogram",
 )
 
@@ -650,6 +651,79 @@ def test_exif_dialog_result_becomes_an_undo_step(
 
     window.undo_stack.undo()
     assert window.document.exif is None
+
+
+def test_compress_export_writes_a_copy(
+    window: MainWindow, sample_image_path: Path, tmp_path: Path, monkeypatch
+) -> None:
+    from app.core.codecs import default_params, encoder_for
+
+    assert window.load_path(sample_image_path)
+    encoder = encoder_for("jpeg")
+    assert encoder is not None
+    target = tmp_path / "compressed"
+
+    class FakeCompressDialog:
+        def __init__(self, image, original_size=0, parent=None) -> None:
+            pass
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+        def current_encoder(self):
+            return encoder
+
+        def current_mode(self):
+            return "lossy"
+
+        def current_params(self):
+            return default_params(encoder, "lossy")
+
+        def keep_exif(self):
+            return False
+
+    monkeypatch.setattr("app.ui.main_window.CompressDialog", FakeCompressDialog)
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda *args, **kwargs: (str(target), ""),
+    )
+
+    window._compress_export()
+
+    written = target.with_suffix(".jpg")
+    assert written.is_file()
+    saved = QImage()
+    assert saved.load(str(written))
+    assert saved.size() == window.document.image.size()
+    assert window.undo_stack.count() == 0
+    assert "已导出" in window.statusBar().currentMessage()
+
+
+def test_save_on_a_read_only_source_falls_back_to_save_as(
+    window: MainWindow, tmp_path: Path, monkeypatch
+) -> None:
+    from app.core.formats import Decoder, DecodeResult, register_decoder, unregister_decoder
+
+    def decode(target):
+        return DecodeResult(
+            QImage(4, 3, QImage.Format.Format_RGB32),
+            decoder="fake-raw",
+        )
+
+    register_decoder(Decoder("fake-raw", "假 RAW", frozenset({".cr2"}), decode, priority=100))
+    try:
+        source = tmp_path / "photo.cr2"
+        source.write_bytes(b"fake raw payload")
+        assert window.load_path(source)
+    finally:
+        unregister_decoder("fake-raw")
+
+    called: list[bool] = []
+    monkeypatch.setattr(window, "save_as", lambda: called.append(True) or True)
+
+    assert window.save()
+    assert called == [True]
 
 
 def test_add_text_opens_a_live_canvas_session(window: MainWindow, sample_image_path: Path) -> None:

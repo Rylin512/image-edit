@@ -1,0 +1,4 @@
+-r requirements.txt
+Pillow>=11.3
+rawpy>=0.21
+numpy>=1.26

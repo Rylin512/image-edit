@@ -28,9 +28,10 @@ from PySide6.QtWidgets import (
 )
 
 from app import __version__
+from app.core.codecs import encode_image, format_filter
 from app.core.commands import ImageOperationCommand, apply_exif, apply_image_operation
 from app.core.document import ImageDocument
-from app.core.exif import supports_exif_write
+from app.core.exif import embed_exif, supports_exif_write
 from app.core.image_ops import (
     TextBox,
     crop_image,
@@ -49,17 +50,20 @@ from app.core.image_ops import (
 from app.core.pipeline import ImagePipeline
 from app.ui.actions import ActionRegistry
 from app.ui.canvas import CanvasView
+from app.ui.compress_dialog import CompressDialog
 from app.ui.exif_dialog import ExifDialog
 from app.ui.icons import make_icon
 from app.ui.image_dialogs import AdjustDialog, ExportDialog, ResizeDialog
 from app.ui.text_tool import TextToolDialog
 from app.ui.theme import enable_dark_title_bar
 from app.utils.files import (
-    IMAGE_OPEN_FILTER,
     IMAGE_SAVE_FILTER,
+    format_size,
+    image_open_filter,
     is_supported_image,
     save_format_for_path,
     suffix_from_filter,
+    write_bytes_atomically,
 )
 from app.utils.paths import resource_path
 
@@ -174,7 +178,11 @@ class MainWindow(QMainWindow):
         self._cancel_text_session()
         target = Path(path)
         if not self._document.load(target):
-            QMessageBox.warning(self, "打开失败", f"无法打开图片：\n{target}")
+            detail = self._document.last_error
+            message = f"无法打开图片：\n{target}"
+            if detail:
+                message += f"\n\n{detail}"
+            QMessageBox.warning(self, "打开失败", message)
             return False
 
         self._undo_stack.clear()
@@ -216,6 +224,9 @@ class MainWindow(QMainWindow):
             return False
         if self._document.path is None:
             return self.save_as()
+        if save_format_for_path(self._document.path) is None:
+            # RAW and other read-only containers need a normal image target.
+            return self.save_as()
         if not self._confirm_jpeg_alpha(self._document.path):
             return False
         return self.save_to(self._document.path)
@@ -225,7 +236,10 @@ class MainWindow(QMainWindow):
             return False
 
         if self._document.path is not None:
-            start = self._document.path
+            source = self._document.path
+            start = (
+                source if save_format_for_path(source) is not None else source.with_suffix(".png")
+            )
         else:
             start = self._last_directory() / "未命名.png"
 
@@ -263,7 +277,7 @@ class MainWindow(QMainWindow):
             return
 
         path, _ = QFileDialog.getOpenFileName(
-            self, "打开图片", str(self._last_directory()), IMAGE_OPEN_FILTER
+            self, "打开图片", str(self._last_directory()), image_open_filter()
         )
         if path:
             self._load_path_unchecked(path)
@@ -488,6 +502,12 @@ class MainWindow(QMainWindow):
             slot=self._export_sized,
             status_tip="压缩到能发出去的文件大小",
         )
+        registry.create(
+            "file.compress",
+            "压缩导出(&C)…",
+            slot=self._compress_export,
+            status_tip="按格式参数重新压缩并导出副本",
+        )
 
         registry.create(
             "view.zoom_in",
@@ -557,7 +577,7 @@ class MainWindow(QMainWindow):
         registry.create_menu("file", "文件(&F)", menubar)
         registry.add("file", "file.open")
         registry.add("file", "file.save", "file.save_as")
-        registry.add("file", "file.export_size")
+        registry.add("file", "file.export_size", "file.compress")
         registry.add_separator("file")
         registry.add("file", "file.exit")
 
@@ -927,6 +947,65 @@ class MainWindow(QMainWindow):
                 f"已按质量 {quality} 导出（目标 {target // 1024} KB）", 5000
             )
 
+    def _compress_export(self) -> None:
+        if self._document.is_empty:
+            self.statusBar().showMessage("请先打开一张图片", 3000)
+            return
+
+        original_size = 0
+        if self._document.path is not None:
+            try:
+                original_size = self._document.path.stat().st_size
+            except OSError:
+                original_size = 0
+
+        dialog = CompressDialog(self._document.image, original_size, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        encoder = dialog.current_encoder()
+        mode = dialog.current_mode()
+        if encoder is None or not mode:
+            return
+        params = dialog.current_params()
+
+        stem = self._document.path.stem if self._document.path else "未命名"
+        start = self._last_directory() / f"{stem}_压缩{encoder.suffix}"
+        path, _ = QFileDialog.getSaveFileName(self, "压缩导出", str(start), format_filter(encoder))
+        if not path:
+            return
+
+        target = Path(path)
+        if target.suffix.lower() != encoder.suffix:
+            target = target.with_suffix(encoder.suffix)
+
+        error = ""
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            data = encode_image(self._document.image, encoder, mode, params)
+            write_bytes_atomically(target, data)
+        except Exception as exc:  # encoder and filesystem errors share one dialog
+            error = str(exc)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if error:
+            QMessageBox.warning(self, "压缩失败", f"无法写入文件：\n{target}\n\n{error}")
+            return
+
+        if dialog.keep_exif() and self._document.exif is not None and supports_exif_write(target):
+            embed_exif(target, self._document.exif)
+
+        size = target.stat().st_size
+        message = f"已导出 {target.name}（{format_size(size)}"
+        if original_size > 0:
+            difference = original_size - size
+            if difference >= 0:
+                message += f"，节省 {format_size(difference)}"
+            else:
+                message += f"，比原文件大 {format_size(-difference)}"
+        message += "）"
+        self.statusBar().showMessage(message, 6000)
+
     def _resize_image(self) -> None:
         if self._document.is_empty:
             self.statusBar().showMessage("请先打开一张图片", 3000)
@@ -1134,6 +1213,7 @@ class MainWindow(QMainWindow):
             "file.save",
             "file.save_as",
             "file.export_size",
+            "file.compress",
             "image.rotate_left",
             "image.rotate_right",
             "image.rotate_180",
