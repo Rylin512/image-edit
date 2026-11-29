@@ -6,8 +6,9 @@ import logging
 from pathlib import Path
 
 from PySide6.QtCore import QIODevice, QObject, QSaveFile, Signal
-from PySide6.QtGui import QImage, QImageReader
+from PySide6.QtGui import QImage, QImageIOHandler, QImageReader
 
+from app.core.exif import ExifMetadata, embed_exif, read_exif, supports_exif_write
 from app.utils.files import save_format_for_path
 
 logger = logging.getLogger(__name__)
@@ -25,12 +26,14 @@ class ImageDocument(QObject):
     imageChanged = Signal()
     pathChanged = Signal(object)
     modifiedChanged = Signal(bool)
+    exifChanged = Signal()
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._image = QImage()
         self._path: Path | None = None
         self._modified = False
+        self._exif: ExifMetadata | None = None
 
     @property
     def image(self) -> QImage:
@@ -49,6 +52,10 @@ class ImageDocument(QObject):
         return self._modified
 
     @property
+    def exif(self) -> ExifMetadata | None:
+        return self._exif
+
+    @property
     def display_name(self) -> str:
         return self._path.name if self._path is not None else "未命名"
 
@@ -60,16 +67,32 @@ class ImageDocument(QObject):
         target = Path(path)
         reader = QImageReader(str(target))
         reader.setAutoTransform(True)
+        # Ask before reading: the transformations Qt will apply decide whether
+        # the orientation tag still describes the pixels we are about to store.
+        transformed = reader.transformation() != QImageIOHandler.Transformation.TransformationNone
         image = reader.read()
         if image.isNull():
             logger.warning("Could not load image: %s (%s)", target, reader.errorString())
             return False
 
+        metadata = read_exif(target)
+        if metadata is not None and transformed:
+            metadata.normalize_orientation()
         self._set_path(target)
+        self.set_exif(metadata)
         self._set_image(image)
         self.set_modified(False)
         logger.info("Loaded image: %s (%d x %d)", target, image.width(), image.height())
         return True
+
+    def set_exif(self, metadata: ExifMetadata | None) -> None:
+        """Replace the metadata that the next save writes into the file."""
+        if metadata is not None and metadata.is_empty:
+            metadata = None
+        if self._exif is metadata:
+            return
+        self._exif = metadata
+        self.exifChanged.emit()
 
     def replace_image(self, image: QImage, *, modified: bool = True) -> None:
         """Replace the image, for example from an undo command."""
@@ -115,10 +138,25 @@ class ImageDocument(QObject):
             logger.warning("Could not commit image: %s (%s)", target, output.errorString())
             return False
 
+        self._embed_exif(target)
         self._set_path(target)
         self.set_modified(False)
         logger.info("Saved image: %s", target)
         return True
+
+    def _embed_exif(self, target: Path) -> None:
+        """Splice the metadata into the file Qt just wrote.
+
+        QImageWriter has no EXIF support, so the block is added to the finished
+        container. TIFF and BMP cannot be rewritten this way; the window warns
+        about that when the document carries metadata.
+        """
+        metadata = self._exif
+        if metadata is None or metadata.is_empty or not supports_exif_write(target):
+            return
+        metadata.update_pixel_dimensions(self._image.width(), self._image.height())
+        if not embed_exif(target, metadata):
+            logger.warning("Could not write EXIF metadata: %s", target)
 
     def set_modified(self, modified: bool) -> None:
         if self._modified == modified:

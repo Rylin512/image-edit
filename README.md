@@ -1,7 +1,7 @@
 # image-edit
 
 [![CI](https://github.com/Rylin512/image-edit/actions/workflows/ci.yml/badge.svg)](https://github.com/Rylin512/image-edit/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.3.0-5b8cff)
+![Version](https://img.shields.io/badge/version-0.4.0-5b8cff)
 ![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)
 ![PySide6](https://img.shields.io/badge/PySide6-6.7%2B-41CD52?logo=qt&logoColor=white)
 ![OpenGL](https://img.shields.io/badge/GPU-OpenGL%203.3%2B-5586A4?logo=opengl&logoColor=white)
@@ -34,7 +34,7 @@ image-edit 把「读图 → 编辑 → 保存」做成一个可直接交付的�
 
 这是一个「基础扎实、继续长功能」的图片编辑器：
 
-- **能用的编辑器**：打开 PNG / JPEG / BMP / WebP / GIF / TIFF，旋转、镜像、裁剪、调尺寸、调色、降噪、均衡化，原子保存为 PNG / JPEG / WebP / BMP / TIFF。
+- **能用的编辑器**：打开 PNG / JPEG / BMP / WebP / GIF / TIFF，旋转、镜像、裁剪、调尺寸、调色、降噪、均衡化，读写 EXIF 元数据，原子保存为 PNG / JPEG / WebP / BMP / TIFF。
 - **默认走 GPU**：色彩调整与降噪在离屏 OpenGL 着色器里完成，12 MP 上的中值降噪从 1.6 s 降到 36 ms；没有可用驱动时自动回退到同一套 CPU 实现。
 - **可扩展的骨架**：`core / ui / utils` 分层；图像操作用纯函数表达，撤销、菜单、快捷键、状态栏刷新都由框架代劳；新增操作可以先只写 CPU 版本。
 - **可交付的桌面应用**：`run.bat` 一键建环境并启动；PyInstaller 生成免安装便携版；Inno Setup 生成当前用户安装包；CI 在 Windows 上自动产出 zip 与安装程序。
@@ -61,6 +61,7 @@ image-edit 把「读图 → 编辑 → 保存」做成一个可直接交付的�
 | 裁剪 | 自由裁剪与 7 种常用比例；拖动新建、八向控制点缩放、方向键微调、尺寸角标实时显示 |
 | 撤销/重做 | 所有编辑进入同一个 `QUndoStack`，最多 20 步；每步只保留「操作前」快照 |
 | 方向校正 | 读取时按 EXIF 方向自动旋正，避免手机照片横置 |
+| EXIF 信息 | 读取相机、镜头、曝光、ISO 与 GPS；可编辑描述、作者、版权、拍摄时间、注释和 GPS 位置，保存时写回 JPEG / PNG / WebP |
 | 原子保存 | `QSaveFile` 先写临时文件再提交，写入失败不会破坏原文件；JPEG 质量 92 |
 | 未保存保护 | 有未保存修改时，打开新图、拖入文件或关闭窗口前都会询问保存 / 放弃 / 取消 |
 | 深色主题 | Fusion + 深色调色板 + QSS；Windows 10/11 同步切换原生深色标题栏 |
@@ -80,6 +81,7 @@ flowchart TD
     WIN --> UNDO["core/commands.py<br/>QUndoStack"]
     WIN --> CANVAS["ui/canvas.py<br/>CanvasView"]
     WIN --> DIALOGS["ui/image_dialogs.py<br/>调整尺寸 · 色彩调整"]
+    WIN --> EXIFD["ui/exif_dialog.py<br/>EXIF 查看与编辑"]
     WIN --> ACT["ui/actions.py<br/>ActionRegistry"]
     CANVAS --> CROP["ui/crop.py<br/>CropOverlay"]
     CANVAS --> HIST["ui/histogram.py<br/>RGB 直方图浮层"]
@@ -93,7 +95,9 @@ flowchart TD
     GPU -. 驱动不可用 .-> FILT
     PIPE -->|"QImage"| DOC
     DOC --> FILES["utils/files.py<br/>格式、过滤器与扩展名"]
+    DOC --> EXIFM["core/exif.py<br/>纯标准库：EXIF 解析 · 编辑 · 写入"]
     DOC --> DISK[("磁盘文件<br/>QSaveFile 原子写入")]
+    EXIFD --> EXIFM
     CROP --> OPS
 ```
 
@@ -223,6 +227,7 @@ python -m app
 | 一键美化 | `Ctrl+M` |
 | 打码遮挡 | `M` |
 | 加文字 | `T` |
+| EXIF 信息 | `Ctrl+Shift+E` |
 | 灰度 / 反色 | `Ctrl+G` / `Ctrl+I` |
 | 均衡化 | `Ctrl+E` |
 | 显示直方图 | `Ctrl+H` |
@@ -267,8 +272,9 @@ image-edit/
 │   ├── main.py              # 启动流程与 --smoke-test
 │   ├── application.py       # QApplication、日志、异常钩子、主题
 │   ├── core/
-│   │   ├── document.py      # ImageDocument：图片、路径、脏标记、原子保存、EXIF 方向
-│   │   ├── commands.py      # QUndoStack 图像操作封装
+│   │   ├── document.py      # ImageDocument：图片、路径、脏标记、EXIF、原子保存
+│   │   ├── commands.py      # QUndoStack 图像操作与 EXIF 编辑封装
+│   │   ├── exif.py          # 纯标准库 EXIF：解析、编辑、JPEG/PNG/WebP 写回
 │   │   ├── filters.py       # 降噪：均值 / 高斯 / 中值（Qt 合成，无 Python 逐像素循环）
 │   │   ├── gpu_pipeline.py  # 离屏 OpenGL 着色器实现同一批操作
 │   │   ├── pipeline.py      # GPU / CPU 调度与自动回退
@@ -280,6 +286,7 @@ image-edit/
 │   │   ├── histogram.py     # 右上角 RGB 直方图浮层（QPainter 自绘）
 │   │   ├── gpu.py           # 可选的 OpenGL 视口检测与创建（失败即回退）
 │   │   ├── image_dialogs.py # 调整尺寸、色彩调整对话框（后者带实时预览）
+│   │   ├── exif_dialog.py   # EXIF 信息：拍摄参数只读，常用字段可编辑
 │   │   ├── actions.py       # ActionRegistry：声明式动作与菜单注册
 │   │   ├── icons.py         # QPainter 绘制的多倍率线性图标
 │   │   └── theme.py         # 深色主题、QSS、Windows 深色标题栏
@@ -288,7 +295,7 @@ image-edit/
 │   │   ├── logging.py       # 1 MB × 3 滚动日志
 │   │   └── paths.py         # 应用数据目录、PyInstaller 资源路径
 │   └── resources/           # icon.png / icon.ico
-├── tests/                   # 126 个测试：文档、命令、图像操作、降噪、管线、裁剪、画布、主窗口、启动
+├── tests/                   # 171 个测试：文档、命令、图像操作、降噪、管线、EXIF、裁剪、画布、主窗口、启动
 ├── scripts/
 │   ├── launch.py            # run.bat 的引导：虚拟环境、依赖哈希、启动
 │   └── make_icon.py         # 生成 PNG 与多尺寸 ICO
@@ -383,9 +390,19 @@ class GpuPipeline:
 - 工具激活时拦截鼠标事件，画布的左键平移就不会启动；
 - 完成后仍然通过 `apply_operation` 提交修改，自动获得撤销能力。
 
+### 添加一个可编辑的 EXIF 字段
+
+`app/core/exif.py` 里的 `TEXT_FIELDS` 同时驱动解析、编辑与对话框生成。加一条即可：
+
+```python
+TextField("lens_make", "镜头厂商", 0xA433, exif_ifd=True)  # LensMake
+```
+
+`ExifDialog` 会自动多出一行输入框，撤销、脏标记与保存写回都沿用现有流程。需要读写的标签如果不在 IFD0，把 `exif_ifd=True` 打开；注释类字段用 `comment=True`。
+
 ### 添加自定义命令
 
-如果操作不是「整图替换」（例如将来的图层增删），直接继承 `QUndoCommand` 并 `push` 到 `window.undo_stack` 即可。
+如果操作不是「整图替换」（例如将来的图层增删），直接继承 `QUndoCommand` 并 `push` 到 `window.undo_stack` 即可。`ExifCommand` 就是一个例子：它保存编辑前后的完整元数据块。
 
 ## 打包与发布
 
@@ -505,8 +522,8 @@ exe 未签名。可点击「更多信息 → 仍要运行」，或自行构建�
 
 ## 已知限制
 
-- 保存会重新编码图片：JPEG、WebP 为有损格式（JPEG 质量 92），EXIF、ICC、XMP 等元数据不会写回。
-- 加载时按 EXIF 方向自动旋转；保存后原方向标记不再存在。
+- 保存会重新编码图片：JPEG、WebP 为有损格式（JPEG 质量 92）。EXIF 会写回 JPEG / PNG / WebP，ICC 与 XMP 仍不会保留；TIFF 与 BMP 可以读取 EXIF，但保存时不写入。
+- 加载时按 EXIF 方向自动旋转，方向标记会归为 1；内嵌缩略图（IFD1）在重写 EXIF 时丢弃。
 - JPEG 不支持透明通道，保存前会提示确认。
 - 动图（GIF/WebP）只加载第一帧。
 - 撤销栈最多 20 步，每步保存一张完整快照；超大图片连续编辑时内存随步数增长。

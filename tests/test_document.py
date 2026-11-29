@@ -6,6 +6,7 @@ import pytest
 from PySide6.QtGui import QImage
 
 from app.core.document import ImageDocument
+from app.core.exif import ExifMetadata, embed_exif, read_exif
 
 
 def test_new_document_is_empty() -> None:
@@ -92,6 +93,51 @@ def test_save_without_path_returns_false(sample_image: QImage) -> None:
 
 def test_save_empty_document_returns_false(tmp_path: Path) -> None:
     assert not ImageDocument().save(tmp_path / "empty.png")
+
+
+def test_save_embeds_the_edited_exif(sample_image_path: Path, tmp_path: Path) -> None:
+    document = ImageDocument()
+    assert document.load(sample_image_path)
+    metadata = ExifMetadata()
+    metadata.set_text("artist", "张三")
+    metadata.set_latitude(31.230416)
+    document.set_exif(metadata)
+
+    target = tmp_path / "tagged.png"
+    assert document.save(target)
+
+    stored = read_exif(target)
+    assert stored is not None
+    assert stored.get_text("artist") == "张三"
+    assert stored.latitude == pytest.approx(31.230416, abs=1e-6)
+    assert dict(stored.technical_rows())["像素尺寸"] == "48 × 32"
+
+
+def test_load_reads_exif_from_the_file(sample_image_path: Path) -> None:
+    metadata = ExifMetadata()
+    metadata.set_text("copyright", "© 2026")
+    assert embed_exif(sample_image_path, metadata)
+
+    document = ImageDocument()
+
+    assert document.load(sample_image_path)
+    assert document.exif is not None
+    assert document.exif.get_text("copyright") == "© 2026"
+
+
+def test_clearing_exif_keeps_the_saved_file_clean(sample_image_path: Path, tmp_path: Path) -> None:
+    metadata = ExifMetadata()
+    metadata.set_text("artist", "旧作者")
+    assert embed_exif(sample_image_path, metadata)
+    document = ImageDocument()
+    assert document.load(sample_image_path)
+    assert document.exif is not None
+
+    document.set_exif(None)
+    target = tmp_path / "clean.png"
+    assert document.save(target)
+
+    assert read_exif(target) is None
 
 
 def test_load_emits_signals(qapp, sample_image_path: Path) -> None:

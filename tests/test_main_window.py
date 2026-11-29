@@ -6,8 +6,9 @@ import pytest
 from PySide6.QtCore import QMimeData, QPoint, QPointF, QRect, Qt, QUrl
 from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QFileDialog, QMessageBox, QPushButton, QToolButton
+from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox, QPushButton, QToolButton
 
+from app.core.exif import ExifMetadata
 from app.ui.crop import CropOverlay
 from app.ui.main_window import PREVIEW_COARSE, MainWindow
 
@@ -290,6 +291,7 @@ NEW_ACTIONS = (
     "image.auto",
     "image.mosaic",
     "image.caption",
+    "image.exif",
     "file.export_size",
     "view.histogram",
 )
@@ -616,6 +618,38 @@ def test_the_selection_goes_back_to_cropping_after_a_mosaic(
 
     assert (window.document.image.width(), window.document.image.height()) == (10, 10)
     assert window.undo_stack.undoText() == "裁剪"
+
+
+def test_exif_dialog_result_becomes_an_undo_step(
+    window: MainWindow, sample_image_path: Path, monkeypatch
+) -> None:
+    assert window.load_path(sample_image_path)
+    metadata = ExifMetadata()
+    metadata.set_text("artist", "张三")
+
+    class FakeDialog:
+        def __init__(self, current, parent=None) -> None:
+            pass
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+        @property
+        def metadata(self):
+            return metadata
+
+    monkeypatch.setattr("app.ui.main_window.ExifDialog", FakeDialog)
+
+    window._edit_exif()
+
+    assert window.undo_stack.count() == 1
+    assert window.undo_stack.undoText() == "编辑 EXIF"
+    assert window.document.exif is not None
+    assert window.document.exif.get_text("artist") == "张三"
+    assert window.document.is_modified
+
+    window.undo_stack.undo()
+    assert window.document.exif is None
 
 
 def test_one_click_enhance_is_a_single_undoable_step(

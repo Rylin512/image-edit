@@ -28,8 +28,9 @@ from PySide6.QtWidgets import (
 )
 
 from app import __version__
-from app.core.commands import ImageOperationCommand, apply_image_operation
+from app.core.commands import ImageOperationCommand, apply_exif, apply_image_operation
 from app.core.document import ImageDocument
+from app.core.exif import supports_exif_write
 from app.core.image_ops import (
     add_caption,
     crop_image,
@@ -46,6 +47,7 @@ from app.core.image_ops import (
 from app.core.pipeline import ImagePipeline
 from app.ui.actions import ActionRegistry
 from app.ui.canvas import CanvasView
+from app.ui.exif_dialog import ExifDialog
 from app.ui.icons import make_icon
 from app.ui.image_dialogs import AdjustDialog, CaptionDialog, ExportDialog, ResizeDialog
 from app.ui.theme import enable_dark_title_bar
@@ -198,7 +200,10 @@ class MainWindow(QMainWindow):
         self._undo_stack.setClean()
         self._document.set_modified(False)
         self._remember_directory(target)
-        self.statusBar().showMessage(f"已保存 {target.name}", 5000)
+        message = f"已保存 {target.name}"
+        if self._document.exif is not None and not supports_exif_write(target):
+            message += "（该格式不写入 EXIF）"
+        self.statusBar().showMessage(message, 5000)
         return True
 
     def save(self) -> bool:
@@ -466,6 +471,13 @@ class MainWindow(QMainWindow):
             status_tip="在图片上加一行说明文字或水印",
         )
         registry.create(
+            "image.exif",
+            "EXIF 信息(&X)…",
+            slot=self._edit_exif,
+            shortcut=QKeySequence("Ctrl+Shift+E"),
+            status_tip="查看相机信息，编辑描述、作者、版权与 GPS",
+        )
+        registry.create(
             "file.export_size",
             "导出为指定大小(&E)…",
             slot=self._export_sized,
@@ -574,7 +586,7 @@ class MainWindow(QMainWindow):
         registry.add_separator("image")
         registry.add("image", "image.auto")
         registry.add_separator("image")
-        registry.add("image", "image.mosaic", "image.caption")
+        registry.add("image", "image.mosaic", "image.caption", "image.exif")
 
         registry.create_menu("view", "视图(&V)", menubar)
         registry.add("view", "view.zoom_in", "view.zoom_out")
@@ -786,6 +798,20 @@ class MainWindow(QMainWindow):
         enhance = self._pipeline.auto_enhance
         if self.apply_operation("一键美化", enhance) is not None:
             self.statusBar().showMessage("；".join(advice.notes), 8000)
+
+    def _edit_exif(self) -> None:
+        if self._document.is_empty:
+            self.statusBar().showMessage("请先打开一张图片", 3000)
+            return
+
+        dialog = ExifDialog(self._document.exif, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        command = apply_exif(self._document, self._undo_stack, dialog.metadata)
+        if command is None:
+            self.statusBar().showMessage("EXIF 没有变化", 3000)
+            return
+        self.statusBar().showMessage("EXIF 已更新，保存图片后写入文件", 5000)
 
     def _add_caption(self) -> None:
         if self._document.is_empty:
@@ -1061,6 +1087,7 @@ class MainWindow(QMainWindow):
             "image.auto",
             "image.mosaic",
             "image.caption",
+            "image.exif",
             "view.zoom_in",
             "view.zoom_out",
             "view.actual_size",
