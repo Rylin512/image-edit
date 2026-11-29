@@ -13,7 +13,7 @@ import logging
 
 from PySide6.QtGui import QImage
 
-from app.core import filters, image_ops
+from app.core import depth, filters, image_ops
 from app.core.gpu_pipeline import GpuPipeline
 
 logger = logging.getLogger(__name__)
@@ -43,6 +43,9 @@ class ImagePipeline:
 
     # -- dispatching -----------------------------------------------------
     def _call(self, gpu_method, cpu_method, *args, **kwargs):
+        # The shaders are 8-bit; high-depth documents take the float32 CPU path.
+        if args and depth.is_deep(args[0]):
+            return cpu_method(*args, **kwargs)
         if self._gpu_enabled and self._gpu is not None:
             try:
                 return gpu_method(self._gpu, *args, **kwargs)

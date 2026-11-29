@@ -280,10 +280,19 @@ def _activate_pillow_plugins() -> None:
 
 def _load_pillow(target: Path) -> DecodeResult:
     _activate_pillow_plugins()
+    import numpy as np
     from PIL import Image, ImageOps
 
     with Image.open(target) as source:
         upright = ImageOps.exif_transpose(source) or source
+        if upright.mode in {"I;16", "I;16B", "I;16L", "I;16N", "I"}:
+            values = np.asarray(upright)
+            if values.dtype != np.uint16:
+                values = np.clip(values, 0, 65535).astype(np.uint16)
+            from app.core.depth import from_rgb16
+
+            rgb16 = np.repeat(values[:, :, None], 3, axis=2)
+            return DecodeResult(from_rgb16(rgb16), orientation_applied=True, decoder="pillow")
         has_alpha = upright.mode in {"RGBA", "LA", "PA"} or "transparency" in upright.info
         if has_alpha:
             converted = upright.convert("RGBA")
@@ -310,18 +319,12 @@ def _load_raw(target: Path) -> DecodeResult:
         rgb = raw.postprocess(
             use_camera_wb=True,
             output_color=1,  # sRGB
-            output_bps=8,
+            output_bps=16,
             user_flip=-1,  # apply the camera orientation
         )
-    height, width = rgb.shape[:2]
-    image = QImage(
-        rgb.data,
-        width,
-        height,
-        int(rgb.strides[0]),
-        QImage.Format.Format_RGB888,
-    ).copy()
-    return DecodeResult(image, orientation_applied=True, decoder="rawpy")
+    from app.core.depth import from_rgb16
+
+    return DecodeResult(from_rgb16(rgb), orientation_applied=True, decoder="rawpy")
 
 
 register_decoder(

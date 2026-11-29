@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "PySide6>=6.7.0",
+    "numpy>=1.26",
 ]
 
 [project.optional-dependencies]
@@ -14,12 +15,10 @@ formats = [
 ]
 raw = [
     "rawpy>=0.21",
-    "numpy>=1.26",
 ]
 all = [
     "Pillow>=11.3",
     "rawpy>=0.21",
-    "numpy>=1.26",
 ]
 dev = [
     "black==26.10.1",

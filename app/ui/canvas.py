@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.core import depth
 from app.core.image_ops import TextBox
 from app.ui.crop import CropOverlay
 from app.ui.gpu import create_viewport
@@ -368,7 +369,8 @@ class CanvasView(QGraphicsView):
         if self._text_active:
             self.cancel_text()
 
-        pixmap = QPixmap.fromImage(image)
+        display = depth.to_8bit(image) if depth.is_deep(image) else image
+        pixmap = QPixmap.fromImage(display)
         if pixmap.isNull():
             self.clear_image()
             return
@@ -389,7 +391,7 @@ class CanvasView(QGraphicsView):
             self._apply_camera(self._zoom, self._center)
 
         if self._histogram_enabled:
-            self._histogram.set_image(image)
+            self._histogram.set_image(display)
         self._sync_histogram()
         self._update_open_button()
         self._update_cursor()

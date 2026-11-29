@@ -432,7 +432,8 @@ def test_preview_source_keeps_small_images_as_they_are(window: MainWindow) -> No
 
     preview = window._preview_source("coarse")
 
-    assert preview is image
+    assert preview.size() == image.size()
+    assert preview.pixelColor(0, 0).getRgb() == image.pixelColor(0, 0).getRgb()
 
 
 def test_preview_keeps_the_zoom_level(window: MainWindow, sample_image_path: Path) -> None:

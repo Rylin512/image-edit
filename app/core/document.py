@@ -8,9 +8,9 @@ from pathlib import Path
 from PySide6.QtCore import QIODevice, QObject, QSaveFile, Signal
 from PySide6.QtGui import QImage
 
-from app.core import formats
+from app.core import depth, depth_io, formats
 from app.core.exif import ExifMetadata, embed_exif, read_exif, supports_exif_write
-from app.utils.files import save_format_for_path
+from app.utils.files import save_format_for_path, write_bytes_atomically
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +63,14 @@ class ImageDocument(QObject):
         return self._last_error
 
     @property
+    def bit_depth(self) -> int:
+        return depth.bit_depth(self._image)
+
+    @property
+    def has_transparency(self) -> bool:
+        return depth.has_transparency(self._image) if not self._image.isNull() else False
+
+    @property
     def display_name(self) -> str:
         return self._path.name if self._path is not None else "未命名"
 
@@ -82,15 +90,17 @@ class ImageDocument(QObject):
         if metadata is not None and result.orientation_applied:
             metadata.normalize_orientation()
         self._last_error = ""
+        image = depth.to_working(result.image)
         self._set_path(target)
         self.set_exif(metadata)
-        self._set_image(result.image)
+        self._set_image(image)
         self.set_modified(False)
         logger.info(
-            "Loaded image: %s (%d x %d) via %s",
+            "Loaded image: %s (%d x %d, %d-bit) via %s",
             target,
-            result.image.width(),
-            result.image.height(),
+            image.width(),
+            image.height(),
+            depth.bit_depth(image),
             result.decoder,
         )
         return True
@@ -108,7 +118,7 @@ class ImageDocument(QObject):
         """Replace the image, for example from an undo command."""
         if image.isNull():
             raise ValueError("Cannot replace the document with an empty image")
-        self._set_image(image)
+        self._set_image(depth.to_working(image))
         self.set_modified(modified)
 
     def save(self, path: str | Path | None = None, *, quality: int | None = None) -> bool:
@@ -130,6 +140,24 @@ class ImageDocument(QObject):
             logger.warning("Unsupported image format: %s", target)
             return False
 
+        if depth.is_deep(self._image) and image_format in {"png", "tiff"}:
+            try:
+                data = (
+                    depth_io.encode_png16(self._image)
+                    if image_format == "png"
+                    else depth_io.encode_tiff16(self._image)
+                )
+                write_bytes_atomically(target, data)
+            except (OSError, ValueError) as exc:
+                logger.warning("Could not save 16-bit image: %s (%s)", target, exc)
+                return False
+            self._embed_exif(target)
+            self._set_path(target)
+            self.set_modified(False)
+            logger.info("Saved 16-bit image: %s", target)
+            return True
+
+        save_image = depth.to_8bit(self._image) if depth.is_deep(self._image) else self._image
         if quality is None:
             quality = JPEG_QUALITY if image_format in {"jpg", "jpeg"} else -1
         output = QSaveFile(str(target))
@@ -139,7 +167,7 @@ class ImageDocument(QObject):
             )
             return False
 
-        if not self._image.save(output, image_format, quality):
+        if not save_image.save(output, image_format, quality):
             logger.warning("Could not save image: %s (%s)", target, output.errorString())
             output.cancelWriting()
             return False

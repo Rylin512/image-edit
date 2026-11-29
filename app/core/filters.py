@@ -17,6 +17,7 @@ from __future__ import annotations
 from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import QImage, QPainter
 
+from app.core import depth, pixels
 from app.core.image_ops import apply_alpha
 
 RGB32 = QImage.Format.Format_RGB32
@@ -122,6 +123,9 @@ def box_blur(image: QImage, radius: int = 1) -> QImage:
     """Mean (box) filter over a (2 * radius + 1)² window."""
     if radius < 1:
         raise ValueError("降噪半径必须大于 0")
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(pixels.box_blur(rgb, radius), alpha)
     work = _as_rgb32(image)
     padded = _pad(work, radius)
     horizontal = _box_pass(padded, radius, horizontal=True)
@@ -136,6 +140,9 @@ def gaussian_blur(image: QImage, radius: int = 1, passes: int = 3) -> QImage:
         raise ValueError("降噪半径必须大于 0")
     if passes < 1:
         raise ValueError("高斯降噪至少需要一遍平滑")
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(pixels.gaussian_blur(rgb, radius, passes), alpha)
 
     result = image
     for _ in range(passes):
@@ -190,6 +197,9 @@ def _median9(tiles: list[list[QImage]]) -> QImage:
 
 def median_blur(image: QImage) -> QImage:
     """3x3 median filter, processed in bands to bound peak memory."""
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(pixels.median_blur(rgb), alpha)
     work = _as_rgb32(image)
     width, height = work.width(), work.height()
     out = QImage(width, height, RGB32)

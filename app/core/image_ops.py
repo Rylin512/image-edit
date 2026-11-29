@@ -21,6 +21,8 @@ from PySide6.QtGui import (
     QTransform,
 )
 
+from app.core import depth, pixels
+
 
 def _require_image(image: QImage) -> QImage:
     if image.isNull():
@@ -31,6 +33,13 @@ def _require_image(image: QImage) -> QImage:
 def _rotated(image: QImage, degrees: int) -> QImage:
     """Rotate by a multiple of 90 degrees without resampling the pixels."""
     _require_image(image)
+    if depth.is_deep(image):
+        quarter_turns = (-degrees // 90) % 4
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(
+            pixels.rotate90(rgb, quarter_turns),
+            pixels.rotate90(alpha[..., None], quarter_turns)[..., 0],
+        )
     return image.transformed(
         QTransform().rotate(degrees),
         Qt.TransformationMode.FastTransformation,
@@ -54,6 +63,12 @@ def rotate_180(image: QImage) -> QImage:
 
 def _flipped(image: QImage, horizontal: bool, vertical: bool) -> QImage:
     _require_image(image)
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(
+            pixels.flip(rgb, horizontal=horizontal, vertical=vertical),
+            pixels.flip(alpha[..., None], horizontal=horizontal, vertical=vertical)[..., 0],
+        )
     return image.transformed(
         QTransform().scale(-1 if horizontal else 1, -1 if vertical else 1),
         Qt.TransformationMode.FastTransformation,
@@ -80,6 +95,18 @@ def crop_image(image: QImage, rect: QRect) -> QImage:
     target = rect.normalized().intersected(image.rect())
     if target.isEmpty():
         raise ValueError("裁剪区域超出图像范围")
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(
+            pixels.crop(rgb, target.x(), target.y(), target.width(), target.height()),
+            pixels.crop(
+                alpha[..., None],
+                target.x(),
+                target.y(),
+                target.width(),
+                target.height(),
+            )[..., 0],
+        )
     return image.copy(target)
 
 
@@ -95,6 +122,12 @@ def resize_image(image: QImage, width: int, height: int) -> QImage:
         raise ValueError("图像尺寸必须为正整数")
     if width == image.width() and height == image.height():
         return image.copy()
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(
+            pixels.resize(rgb, width, height),
+            pixels.resize(alpha[..., None], width, height)[..., 0],
+        )
     return image.scaled(
         width,
         height,
@@ -106,6 +139,9 @@ def resize_image(image: QImage, width: int, height: int) -> QImage:
 def to_grayscale(image: QImage) -> QImage:
     """Desaturate the image, keeping the alpha channel when there is one."""
     _require_image(image)
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(pixels.grayscale(rgb), alpha)
     gray = image.convertToFormat(QImage.Format.Format_Grayscale8)
     if not image.hasAlphaChannel():
         return gray
@@ -118,6 +154,9 @@ def to_grayscale(image: QImage) -> QImage:
 def invert_colors(image: QImage) -> QImage:
     """Invert the RGB channels; transparency is left untouched."""
     _require_image(image)
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(pixels.invert(rgb), alpha)
     result = image.copy()
     result.invertPixels(QImage.InvertMode.InvertRgb)
     return result
@@ -142,6 +181,9 @@ def adjust_brightness_contrast(image: QImage, brightness: int = 0, contrast: int
     _require_image(image)
     if brightness == 0 and contrast == 0:
         return image.copy()
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(pixels.brightness_contrast(rgb, brightness, contrast), alpha)
 
     # RGB32 is four bytes per pixel with no padding, so one translation table
     # covers every colour byte of the image.
@@ -234,6 +276,9 @@ def adjust_saturation(image: QImage, amount: int = 0) -> QImage:
     _require_image(image)
     if amount == 0:
         return image.copy()
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(pixels.saturation(rgb, amount), alpha)
 
     factor = max(0.0, 1.0 + amount / 100.0)
     colour = image.convertToFormat(QImage.Format.Format_RGB32)
@@ -319,6 +364,9 @@ def adjust_vibrance(image: QImage, amount: int = 0) -> QImage:
     _require_image(image)
     if amount == 0:
         return image.copy()
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(pixels.vibrance(rgb, amount), alpha)
 
     base = image.convertToFormat(QImage.Format.Format_RGB32)
     weight = _vibrance_weight(image)
@@ -342,6 +390,12 @@ def adjust_colors(
     _require_image(image)
     if not any((brightness, contrast, saturation, vibrance)):
         return image.copy()
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(
+            pixels.adjust_colors(rgb, brightness, contrast, saturation, vibrance),
+            alpha,
+        )
 
     result = image
     if brightness or contrast:
@@ -362,6 +416,8 @@ def histogram(image: QImage, sample_size: int = 256) -> tuple[list[int], list[in
     histogram needs.
     """
     _require_image(image)
+    if depth.is_deep(image):
+        return pixels.histogram_u16(depth.channels16(image), sample_size)
     sample = image
     longest = max(image.width(), image.height())
     if longest > sample_size:
@@ -418,6 +474,9 @@ def equalize(image: QImage) -> QImage:
     handful of C-level copies rather than a Python pass over the pixels.
     """
     _require_image(image)
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(pixels.equalize(rgb), alpha)
     luts = equalize_luts(image)
 
     work = image.convertToFormat(QImage.Format.Format_RGB32)
@@ -569,6 +628,19 @@ def pixelate_region(image: QImage, rect: QRect, block: int = MOSAIC_BLOCK) -> QI
         raise ValueError("打码区域超出图像范围")
     if block < 2:
         raise ValueError("打码方块不能小于 2 像素")
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(
+            pixels.mosaic(
+                rgb,
+                target.x(),
+                target.y(),
+                target.width(),
+                target.height(),
+                block,
+            ),
+            alpha,
+        )
 
     columns = max(1, target.width() // block)
     rows = max(1, target.height() // block)
@@ -666,6 +738,17 @@ def draw_text_box(image: QImage, box: TextBox) -> QImage:
     _require_image(image)
     if not box.text.strip():
         return image.copy()
+    if depth.is_deep(image):
+        overlay = QImage(image.size(), QImage.Format.Format_ARGB32)
+        overlay.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(overlay)
+        painter.translate(box.center)
+        painter.rotate(box.rotation)
+        paint_text_box(painter, box)
+        painter.end()
+        rgb, alpha = depth.to_float(image)
+        overlay_rgb, overlay_alpha = depth.to_float(overlay)
+        return depth.from_float(pixels.blend_overlay(rgb, overlay_rgb, overlay_alpha), alpha)
 
     result = image.copy()
     painter = QPainter(result)
@@ -678,6 +761,8 @@ def draw_text_box(image: QImage, box: TextBox) -> QImage:
 
 def encoded_size(image: QImage, image_format: str = "jpg", quality: int = 90) -> int:
     """Bytes the image would take when encoded, without writing a file."""
+    if depth.is_deep(image):
+        image = depth.to_8bit(image)
     buffer = QBuffer()
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
     image.save(buffer, image_format, quality)
@@ -701,6 +786,8 @@ def quality_for_target(
     _require_image(image)
     if target_bytes <= 0:
         raise ValueError("目标体积必须大于 0")
+    if depth.is_deep(image):
+        image = depth.to_8bit(image)
 
     best: int | None = None
     low, high = floor, ceiling

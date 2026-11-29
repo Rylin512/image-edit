@@ -18,6 +18,7 @@ from typing import Any
 from PySide6.QtCore import QBuffer, QIODevice
 from PySide6.QtGui import QImage, QImageWriter
 
+from app.core import depth, depth_io
 from app.core.formats import module_available
 
 logger = logging.getLogger(__name__)
@@ -145,6 +146,24 @@ def encode_image(
     if image.isNull():
         raise ValueError("没有可导出的图片")
     values = normalise_params(spec, mode, params)
+
+    if spec.key in {"png", "tiff"}:
+        requested = values.get("depth", "auto")
+        target_depth = (
+            (16 if depth.is_deep(image) else 8) if requested == "auto" else int(requested)
+        )
+        if target_depth == 16:
+            if spec.key == "png":
+                return depth_io.encode_png16(
+                    image, compress_level=int(values.get("compression", 6))
+                )
+            compression = "none" if values.get("compression") == "none" else "deflate"
+            return depth_io.encode_tiff16(image, compression=compression)
+        if depth.is_deep(image):
+            image = depth.to_8bit(image)
+    elif depth.is_deep(image):
+        image = depth.to_8bit(image)
+
     if spec.backend == "pillow":
         data = _encode_pillow(image, spec, mode, values)
     else:
@@ -252,6 +271,13 @@ _SUBSAMPLING_PARAM = ParamSpec(
 )
 _METHOD = ParamSpec("method", "压缩强度", "int", 4, 0, 6)
 _EXACT = ParamSpec("exact", "保留透明区域 RGB", "bool", False)
+_DEPTH = ParamSpec(
+    "depth",
+    "位深",
+    "choice",
+    "auto",
+    choices=(("auto", "跟随图像"), ("8", "8 位"), ("16", "16 位")),
+)
 
 
 def _register_builtins() -> None:
@@ -293,7 +319,11 @@ def _register_builtins() -> None:
                 ModeSpec(
                     LOSSLESS,
                     "无损压缩",
-                    (ParamSpec("compression", "压缩级别", "int", 6, 0, 9), _OPTIMIZE),
+                    (
+                        ParamSpec("compression", "压缩级别", "int", 6, 0, 9),
+                        _OPTIMIZE,
+                        _DEPTH,
+                    ),
                 ),
             ),
             "qt",
@@ -305,7 +335,7 @@ def _register_builtins() -> None:
             "TIFF",
             ".tif",
             "tiff",
-            (ModeSpec(LOSSLESS, "无损压缩"),),
+            (ModeSpec(LOSSLESS, "无损压缩", (_DEPTH,)),),
             "qt",
         )
     )
@@ -367,7 +397,11 @@ def _register_builtins() -> None:
                 ModeSpec(
                     LOSSLESS,
                     "无损压缩",
-                    (ParamSpec("compression", "压缩级别", "int", 6, 0, 9), _OPTIMIZE),
+                    (
+                        ParamSpec("compression", "压缩级别", "int", 6, 0, 9),
+                        _OPTIMIZE,
+                        _DEPTH,
+                    ),
                 ),
             ),
             "pillow",
@@ -398,6 +432,7 @@ def _register_builtins() -> None:
                                 ("none", "不压缩"),
                             ),
                         ),
+                        _DEPTH,
                     ),
                 ),
             ),

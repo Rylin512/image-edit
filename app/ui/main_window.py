@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from app import __version__
+from app.core import depth
 from app.core.codecs import encode_image, format_filter
 from app.core.commands import ImageOperationCommand, apply_exif, apply_image_operation
 from app.core.document import ImageDocument
@@ -260,7 +261,7 @@ class MainWindow(QMainWindow):
         """Warn before flattening transparency into a JPEG."""
         if target.suffix.lower() not in {".jpg", ".jpeg"}:
             return True
-        if not self._document.image.hasAlphaChannel():
+        if not self._document.has_transparency:
             return True
 
         answer = QMessageBox.question(
@@ -1120,6 +1121,10 @@ class MainWindow(QMainWindow):
     def _preview_source(self, quality: str) -> QImage:
         """A copy of the document scaled down for ``quality``."""
         document = self._document.image
+        # Previews are display-sized; converting first keeps Qt's scaler and the
+        # 8-bit GPU preview path away from 16-bit storage.
+        if depth.is_deep(document):
+            document = depth.to_8bit(document)
         longest = max(document.width(), document.height())
         target = PREVIEW_COARSE if quality == "coarse" else self._fine_preview_longest()
         target = min(target, longest)
@@ -1205,7 +1210,9 @@ class MainWindow(QMainWindow):
     def _update_document_labels(self) -> None:
         if not self._document.is_empty:
             image = self._document.image
-            self._size_label.setText(f"{image.width()} × {image.height()}")
+            self._size_label.setText(
+                f"{image.width()} × {image.height()} · {depth.bit_depth(image)} 位"
+            )
 
     def _update_action_states(self) -> None:
         has_image = not self._document.is_empty

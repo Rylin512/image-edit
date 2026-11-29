@@ -1,7 +1,7 @@
 # image-edit
 
 [![CI](https://github.com/Rylin512/image-edit/actions/workflows/ci.yml/badge.svg)](https://github.com/Rylin512/image-edit/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.6.0-5b8cff)
+![Version](https://img.shields.io/badge/version-0.3.0-5b8cff)
 ![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)
 ![PySide6](https://img.shields.io/badge/PySide6-6.7%2B-41CD52?logo=qt&logoColor=white)
 ![OpenGL](https://img.shields.io/badge/GPU-OpenGL%203.3%2B-5586A4?logo=opengl&logoColor=white)
@@ -35,8 +35,9 @@ image-edit 把「读图 → 编辑 → 保存」做成一个可直接交付的�
 这是一个「基础扎实、继续长功能」的图片编辑器：
 
 - **能用的编辑器**：打开 PNG / JPEG / BMP / WebP / GIF / TIFF，旋转、镜像、裁剪、调尺寸、调色、降噪、均衡化，读写 EXIF 元数据，拖动/缩放/旋转文字框，按参数有损/无损压缩导出，原子保存为 PNG / JPEG / WebP / BMP / TIFF。
+- **16 位工作管线**：文档统一以 16 位/通道存储，所有颜色、几何、降噪与文字合成在 float32 上完成；RAW 以 16 位解码，PNG / TIFF 可原样保存 16 位。
 - **可插拔的格式**：装了可选组件就能直接打开 DNG / CR2 / ARW / NEF 等相机 RAW，以及 HEIF / AVIF / JPEG XL / PSD / JPEG 2000 等扩展格式；解码器与压缩编码器都有注册表，新增格式只需注册一个插件。
-- **默认走 GPU**：色彩调整与降噪在离屏 OpenGL 着色器里完成，12 MP 上的中值降噪从 1.6 s 降到 36 ms；没有可用驱动时自动回退到同一套 CPU 实现。
+- **GPU 与 CPU 双路径**：8 位预览与 8 位输入继续走离屏 OpenGL 着色器；16 位文档自动切到 NumPy float32 的 CPU 路径，结果在 16 位容器里往返。
 - **可扩展的骨架**：`core / ui / utils` 分层；图像操作用纯函数表达，撤销、菜单、快捷键、状态栏刷新都由框架代劳；新增操作可以先只写 CPU 版本。
 - **可交付的桌面应用**：`run.bat` 一键建环境并启动；PyInstaller 生成免安装便携版；Inno Setup 生成当前用户安装包；CI 在 Windows 上自动产出 zip 与安装程序。
 
@@ -46,7 +47,8 @@ image-edit 把「读图 → 编辑 → 保存」做成一个可直接交付的�
 
 | 能力 | 说明 |
 |---|---|
-| 打开与拖放 | 文件对话框或拖入窗口打开；内置 PNG、JPEG、BMP、WebP、GIF、TIFF、ICO、PPM、TGA、SVG，安装可选组件后支持相机 RAW 与更多容器格式 |
+| 打开与拖放 | 文件对话框或拖入窗口打开；内置 PNG、JPEG、BMP、WebP、GIF、TIFF、ICO、PPM、TGA、SVG，安装可选组件后支持相机 RAW 与更多容器格式；16 位 PNG/TIFF 与 16 位 RAW 保留位深 |
+| 高位深管线 | 16 位/通道存储（`QImage::Format_RGBA64`）+ float32 运算；几何、调色、降噪、文字、直方图都支持 16 位，不再在编辑时降到 8 位 |
 | 平滑画布 | 滚轮以光标为锚点缓动缩放（1%–3200%），左键或中键拖拽平移，支持适应窗口与 100% |
 | 旋转与镜像 | 左右 90°、180°、水平/垂直镜像；90° 整数倍变换不重采样像素 |
 | 调整尺寸 | 按像素修改宽高，可锁定比例，平滑重采样 |
@@ -57,8 +59,8 @@ image-edit 把「读图 → 编辑 → 保存」做成一个可直接交付的�
 | 打码遮挡 | 框选一块区域做像素化，把号码、门牌糊掉 |
 | 添加文字 | 画布上的文字框可自由拖动、四角缩放、任意旋转；字体、字号、颜色、不透明度实时可调，确认后带描边烘焙进图片 |
 | 按体积导出 | 输入目标大小，二分搜索 JPEG 质量后导出 |
-| 压缩导出 | 有损/无损两种模式，参数随格式动态生成；JPEG 质量/渐进/优化/色度采样，WebP 质量或无损/压缩强度，PNG 压缩级别，TIFF LZW/Deflate；实时估算导出体积 |
-| 格式插件 | 解码器与编码器都是注册表：可选 rawpy 读取各品牌 RAW/DNG；Pillow 提供 AVIF、PSD、JPEG 2000 等，pillow-heif / pillow-jxl-plugin 补上 HEIF 与 JPEG XL；第三方模块也能注册新格式 |
+| 压缩导出 | 有损/无损两种模式，参数随格式动态生成；JPEG 质量/渐进/优化/色度采样，WebP 质量或无损/压缩强度，PNG 压缩级别与 8/16 位，TIFF LZW/Deflate 与 8/16 位；实时估算导出体积 |
+| 格式插件 | 解码器与编码器都是注册表：可选 rawpy 以 16 位读取各品牌 RAW/DNG；Pillow 提供 AVIF、PSD、JPEG 2000 等，pillow-heif / pillow-jxl-plugin 补上 HEIF 与 JPEG XL；第三方模块也能注册新格式 |
 | 直方图 | 右上角 RGB 分布浮层，随图片实时更新 |
 | 硬件加速 | 默认开启的 OpenGL 视口 + GPU 计算管线；驱动不支持时自动回退软件渲染 |
 | 裁剪 | 自由裁剪与 7 种常用比例；拖动新建、八向控制点缩放、方向键微调、尺寸角标实时显示 |
@@ -93,9 +95,14 @@ flowchart TD
     CANVAS -. 视图可选 .-> GLVIEW["QOpenGLWidget 视口<br/>GPU 合成"]
     DIALOGS --> PIPE
     UNDO --> PIPE["core/pipeline.py<br/>ImagePipeline：GPU / CPU 分派"]
-    PIPE --> GPU["core/gpu_pipeline.py<br/>离屏 OpenGL · GLSL 着色器"]
+    PIPE --> GPU["core/gpu_pipeline.py<br/>8 位离屏 OpenGL · GLSL 着色器"]
     PIPE --> OPS["core/image_ops.py<br/>纯函数：变换 · 调色 · 一键美化 · 马赛克 · 文字框"]
     PIPE --> FILT["core/filters.py<br/>均值 / 高斯 / 中值降噪"]
+    OPS --> PX["core/pixels.py<br/>NumPy float32 运算"]
+    OPS --> DEPTH["core/depth.py<br/>RGBA64 ↔ float32"]
+    FILT --> PX
+    DOC --> DEPTH
+    DOC --> DIO["core/depth_io.py<br/>16 位 PNG / TIFF 写入"]
     GPU -. 驱动不可用 .-> OPS
     GPU -. 驱动不可用 .-> FILT
     PIPE -->|"QImage"| DOC
@@ -111,7 +118,7 @@ flowchart TD
     CODECS -. 可选组件 .-> EXTMOD
 ```
 
-启动时 `ImagePipeline` 探测离屏 OpenGL 上下文：可用则把色彩调整、灰度、反色、均衡化、三种降噪分派给着色器，画布也换成 OpenGL 视口；不可用则整条链路留在 CPU，行为与原实现完全一致。旋转、镜像、裁剪、缩放始终在 CPU——它们受限于内存拷贝而非算术。
+启动时 `ImagePipeline` 探测离屏 OpenGL 上下文：可用则把 8 位输入/预览的色彩调整、灰度、反色、均衡化、三种降噪分派给着色器，画布也换成 OpenGL 视口；不可用则留在 CPU。16 位文档绕过 8 位着色器，统一走 `pixels` 的 float32 CPU 路径。旋转、镜像、裁剪、缩放始终在 CPU——它们受限于内存拷贝而非算术。
 
 ### 关键对象
 
@@ -152,7 +159,7 @@ flowchart TD
 |---|---|
 | 操作系统 | Windows 10 / 11（推荐；便携版与安装包仅支持 Windows x64）；Linux / macOS 可源码运行 |
 | Python | 3.12 及以上（源码模式与打包均需要） |
-| 依赖 | PySide6 6.7+（首次启动自动安装，需要联网）；RAW 与扩展格式见下方可选组件 |
+| 依赖 | PySide6 6.7+ 与 NumPy（首次启动自动安装，需要联网）；RAW 与扩展格式见下方可选组件 |
 | 显卡（可选） | OpenGL 3.3 及以上可获得硬件加速；远程桌面、虚拟机和旧驱动会自动回退软件渲染 |
 | 权限 | 普通用户即可，安装包按当前用户安装，无需管理员权限 |
 
@@ -190,11 +197,11 @@ run.bat --prepare-only   :: 只准备虚拟环境，不启动应用
 pip install -r requirements-optional.txt
 # 或者按需安装：
 pip install ".[formats]"   # Pillow：WebP 无损、TIFF LZW/Deflate、AVIF/PSD/JPEG 2000 等
-pip install ".[raw]"       # rawpy + numpy：DNG、CR2/CR3、ARW、NEF、RAF、ORF、RW2……
+pip install ".[raw]"       # rawpy（NumPy 已在基础依赖中）：DNG、CR2/CR3、ARW、NEF、RAF、ORF、RW2……
 pip install ".[all]"
 ```
 
-- RAW 解码由 libraw（rawpy）完成，输出 8 位 sRGB；当前编辑流水线不是 16 位，专业调色请先在 RAW 工作流里完成。
+- RAW 解码由 libraw（rawpy）完成，输出 16 位 sRGB；编辑在 float32 上进行，保存为 16 位 PNG/TIFF 时保留位深。
 - HEIF/HEIC 需要 `pip install pillow-heif`，JPEG XL 需要 `pip install pillow-jxl-plugin`；安装后格式过滤器会自动出现对应分组。
 - 未安装依赖时打开对应文件会提示缺哪个组件；拖放仍然会识别后缀并给出同样的提示。
 
@@ -299,6 +306,7 @@ python -m app
 
 - **格式与模式**：JPEG（有损）、WebP（有损；安装 Pillow 后增加无损）、PNG（无损）、TIFF（无损）、BMP（无损）。只有单模式的格式会在界面上锁定模式。
 - **参数**：由编码器声明自动生成。JPEG 有质量、渐进式、优化编码（Pillow 还提供色度采样）；WebP 有质量、压缩强度、无损开关；PNG 有压缩级别与优化；TIFF 可选 LZW / Deflate / 不压缩。
+- **位深**：PNG 与 TIFF 提供「跟随图像 / 8 位 / 16 位」。16 位走内置 PNG/TIFF 写入器，不经过 Qt 的 8 位路径；其他格式固定输出 8 位。
 - **体积估算**：改参数后约 0.2 秒在内存里真实编码一次，显示预计大小并与原文件比较。大图首次估算会短暂占用界面。
 - **导出副本**：先写同目录临时文件再原子替换目标，不改变原文件、不进入撤销栈。
 - **EXIF**：勾选「保留 EXIF 元数据」时写回 JPEG / PNG / WebP；TIFF/BMP 等容器不写入。
@@ -306,9 +314,16 @@ python -m app
 ### RAW 与扩展格式
 
 - 安装 `requirements-optional.txt`（或 `pip install .[all]`）后，打开对话框、拖放与格式过滤器会自动包含 RAW 与扩展格式。
-- RAW 由 rawpy/libraw 解码为 8 位 sRGB 视图，可以继续做裁剪、调色、压缩导出；`Ctrl+S` 会自动转为「另存为」，因为 RAW 本身不是可写目标。
+- RAW 由 rawpy/libraw 解码为 16 位 sRGB 视图，可以继续做裁剪、调色、压缩导出；`Ctrl+S` 会自动转为「另存为」，因为 RAW 本身不是可写目标。
 - HEIC/HEIF 与 JPEG XL 需要额外的 Pillow 插件；没安装时打开文件会提示缺哪个组件，而不是静默失败。
 - 解码器与编码器都是注册表，新增格式的写法见[扩展指南](#扩展指南)。
+
+### 位深与保存
+
+- 所有打开的图片都会进入统一的 16 位工作容器；状态栏尺寸旁会显示「16 位」。
+- PNG 与 TIFF 保存/导出默认保留 16 位；16 位写入由内置编码器完成（PNG 使用 zlib，TIFF 使用 Deflate 或未压缩）。
+- JPEG / WebP / BMP 固定 8 位，保存时自然降位；JPEG 的透明通道仍会单独提示。
+- RAW 解码为 16 位 sRGB。32 位浮点（EXR/线性 HDR）不在当前工作流内。
 
 ## 项目结构
 
@@ -320,6 +335,9 @@ image-edit/
 │   ├── application.py       # QApplication、日志、异常钩子、主题
 │   ├── core/
 │   │   ├── document.py      # ImageDocument：图片、路径、脏标记、EXIF、原子保存
+│   │   ├── depth.py         # 16 位 RGBA64 工作容器与 float32 数组互转
+│   │   ├── pixels.py        # NumPy float32 运算：几何 / 调色 / 均衡化 / 降噪 / 马赛克
+│   │   ├── depth_io.py      # 16 位 PNG / TIFF 写入（zlib / Deflate）
 │   │   ├── commands.py      # QUndoStack 图像操作与 EXIF 编辑封装
 │   │   ├── exif.py          # 纯标准库 EXIF：解析、编辑、JPEG/PNG/WebP 写回
 │   │   ├── formats.py       # 解码注册表：Qt 回退 + RAW/Pillow/HEIF 插件与动态过滤器
@@ -327,7 +345,7 @@ image-edit/
 │   │   ├── filters.py       # 降噪：均值 / 高斯 / 中值（Qt 合成，无 Python 逐像素循环）
 │   │   ├── gpu_pipeline.py  # 离屏 OpenGL 着色器实现同一批操作
 │   │   ├── pipeline.py      # GPU / CPU 调度与自动回退
-│   │   └── image_ops.py     # 纯函数：变换 / 调色 / 均衡化 / 一键美化 / 马赛克 / 文字框 / 按体积编码
+│   │   └── image_ops.py     # 纯函数：变换 / 调色 / 均衡化 / 一键美化 / 马赛克 / 文字框；8 位与 16 位分支
 │   ├── ui/
 │   │   ├── main_window.py   # 菜单、工具栏、状态栏、文件读写、窗口状态
 │   │   ├── canvas.py        # QGraphicsView 画布：缩放、平移、动画、坐标、裁剪模式
@@ -346,7 +364,7 @@ image-edit/
 │   │   ├── logging.py       # 1 MB × 3 滚动日志
 │   │   └── paths.py         # 应用数据目录、PyInstaller 资源路径
 │   └── resources/           # icon.png / icon.ico
-├── tests/                   # 208 个测试：文档、命令、图像操作、降噪、管线、EXIF、文字框、格式、编码、压缩、裁剪、画布、主窗口、启动
+├── tests/                   # 227 个测试：文档、命令、图像操作、位深、像素运算、降噪、管线、EXIF、文字框、格式、编码、压缩、裁剪、画布、主窗口、启动
 ├── scripts/
 │   ├── launch.py            # run.bat 的引导：虚拟环境、依赖哈希、启动
 │   └── make_icon.py         # 生成 PNG 与多尺寸 ICO
@@ -367,6 +385,8 @@ image-edit/
 ### 添加一个图像操作
 
 图像操作就是一个纯函数：接收 `QImage`，返回新的 `QImage`。把它交给 `MainWindow.apply_operation` 即可自动入撤销栈、刷新画布与标题。
+
+高位深文档传入的是 `QImage::Format_RGBA64`。新操作若要保留位深，在函数开头补一个分支，用 `app.core.depth.to_float()` 取 float32 RGB/alpha，再用 `app.core.pixels` 或 NumPy 处理，最后 `depth.from_float()` 写回。8 位输入仍可沿用原来的 QImage 快路径。
 
 ```python
 from PySide6.QtGui import QImage
@@ -642,18 +662,20 @@ exe 未签名。可点击「更多信息 → 仍要运行」，或自行构建�
 ## 已知限制
 
 - 普通保存会重新编码图片：JPEG、WebP 为有损格式（JPEG 质量 92）；「压缩导出」可以自定义质量与无损参数。EXIF 会写回 JPEG / PNG / WebP，ICC 与 XMP 仍不会保留；TIFF 与 BMP 可以读取 EXIF，但保存时不写入。
-- RAW 解码依赖可选的 rawpy/libraw，输出 8 位 sRGB，而不是 16 位线性数据；相机配置文件、镜头校正与高级降噪不会应用。RAW 只能导出为普通格式，不能写回 RAW。
+- RAW 解码依赖可选的 rawpy/libraw，输出 16 位 sRGB；相机配置文件、镜头校正与高级降噪不会应用，也没有 32 位线性/ProPhoto 工作流。RAW 只能导出为普通格式，不能写回 RAW。
+- 工作容器是 16 位整数，运算在 float32 上完成；没有选择全程 32 位浮点存储（HDR/EXR 工作流需要另加格式与色调映射）。
 - 更多容器格式依赖可选 Pillow 或对应插件；未安装时对应文件无法打开。文档自身的「保存/另存为」仍只写 Qt 格式，扩展格式通过「压缩导出」写出。
 - 压缩体积估算与最终导出都会在界面线程完整编码一次；超大图片或 WebP 高压缩强度下可能停顿数秒。
 - 加载时按 EXIF 方向自动旋转，方向标记会归为 1；内嵌缩略图（IFD1）在重写 EXIF 时丢弃。
 - JPEG 不支持透明通道，保存前会提示确认。
 - 动图（GIF/WebP）只加载第一帧。
-- 撤销栈最多 20 步，每步保存一张完整快照；超大图片连续编辑时内存随步数增长。
+- 撤销栈最多 20 步，每步保存一张完整快照；16 位快照是 8 位的两倍，12 MP 图连续编辑时内存增长更明显。
 - 图片加载是同步的，超大文件会短暂阻塞界面。
 - 「导出为指定大小」固定输出 JPEG；最低质量仍超过目标体积时会提示先缩小尺寸。
 - 文字框在确认后会烘焙进图片：撤销会移除整段文字，之后不能只调整其中某几个属性；需要改样式时请撤销后重新添加。
 - 只有 Windows 有打包脚本与 CI 产物；Linux/macOS 以源码运行为主。
-- GPU 管线只覆盖计算密集的操作；旋转、镜像、裁剪、缩放仍在 CPU，因此这几步在大图上仍受内存带宽限制。
+- GPU 着色器目前是 8 位：16 位文档会自动走 NumPy float32 的 CPU 路径；OpenGL 视口仍负责显示。16 位 GPU 纹理/着色器是后续工作。
+- 16 位文档的几何与缩放也走 NumPy（双线性），与 8 位路径的 Qt 平滑缩放不是逐像素相同，但保持位深。
 - OpenGL 上下文不可用（远程桌面、虚拟机、旧驱动、无头环境）时自动回退软件渲染，此时 12 MP 上的降噪与调色会明显变慢。
 - 色彩预览期间画布显示的是缩小副本，确定后才写入全分辨率结果；高倍率下预览会略软。
 
