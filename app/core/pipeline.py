@@ -42,9 +42,8 @@ class ImagePipeline:
         return self._gpu_enabled
 
     # -- dispatching -----------------------------------------------------
-    def _call(self, gpu_method, cpu_method, *args, **kwargs):
-        # The shaders are 8-bit; high-depth documents take the float32 CPU path.
-        if args and depth.is_deep(args[0]):
+    def _call(self, gpu_method, cpu_method, *args, deep_ok: bool = True, **kwargs):
+        if args and depth.is_deep(args[0]) and not deep_ok:
             return cpu_method(*args, **kwargs)
         if self._gpu_enabled and self._gpu is not None:
             try:
@@ -80,7 +79,13 @@ class ImagePipeline:
         return self._call(GpuPipeline.invert_colors, image_ops.invert_colors, image)
 
     def equalize(self, image: QImage) -> QImage:
-        return self._call(GpuPipeline.equalize, image_ops.equalize, image)
+        # The GPU path uses a 256-entry LUT, so high-depth equalisation stays CPU.
+        return self._call(
+            GpuPipeline.equalize,
+            image_ops.equalize,
+            image,
+            deep_ok=False,
+        )
 
     def auto_enhance(self, image: QImage) -> QImage:
         """One click: read the histogram, then run the sliders it implies."""

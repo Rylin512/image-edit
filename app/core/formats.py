@@ -35,7 +35,7 @@ class DecodeResult:
     error: str = ""
 
 
-DecoderLoader = Callable[[Path], DecodeResult]
+DecoderLoader = Callable[..., DecodeResult]
 
 
 @dataclass(frozen=True)
@@ -192,6 +192,12 @@ def supported_suffixes() -> frozenset[str]:
     return frozenset(suffixes)
 
 
+def _load_with_options(decoder: Decoder, target: Path, raw_options) -> DecodeResult:
+    if decoder.key == "raw" and raw_options is not None:
+        return decoder.load(target, raw_options)
+    return decoder.load(target)
+
+
 def open_filter() -> str:
     """A Qt name filter listing Qt's formats and the installed plugins."""
     available = supported_suffixes()
@@ -222,7 +228,11 @@ def open_filter() -> str:
     return ";;".join(groups)
 
 
-def load_image(path: str | Path) -> DecodeResult:
+def is_raw_path(path: str | Path) -> bool:
+    return Path(path).suffix.lower() in RAW_SUFFIXES
+
+
+def load_image(path: str | Path, *, raw_options=None) -> DecodeResult:
     """Decode ``path`` with a registered plugin or fall back to Qt."""
     target = Path(path)
     decoder = decoder_for(target)
@@ -240,7 +250,7 @@ def load_image(path: str | Path) -> DecodeResult:
                 ),
             )
         try:
-            result = decoder.load(target)
+            result = _load_with_options(decoder, target, raw_options)
         except Exception as exc:  # optional backends raise their own types
             logger.exception("Decoder %s failed on %s", decoder.key, target)
             if target.suffix.lower() in qt_suffixes():
@@ -312,17 +322,31 @@ def _load_pillow(target: Path) -> DecodeResult:
     return DecodeResult(image, orientation_applied=True, decoder="pillow")
 
 
-def _load_raw(target: Path) -> DecodeResult:
+def _load_raw(target: Path, options=None) -> DecodeResult:
     import rawpy
 
-    with rawpy.imread(str(target)) as raw:
-        rgb = raw.postprocess(
-            use_camera_wb=True,
-            output_color=1,  # sRGB
-            output_bps=16,
-            user_flip=-1,  # apply the camera orientation
-        )
     from app.core.depth import from_rgb16
+    from app.core.raw import CameraProfile, RawOptions
+
+    opts = (options or RawOptions()).normalised()
+    kwargs = {
+        "use_camera_wb": opts.white_balance == "camera",
+        "use_auto_wb": opts.white_balance == "auto",
+        "output_color": 1,  # sRGB
+        "output_bps": 16,
+        "user_flip": -1,  # apply the camera orientation
+        "no_auto_bright": opts.no_auto_bright,
+    }
+    algorithm = getattr(rawpy.DemosaicAlgorithm, opts.demosaic, None)
+    if algorithm is not None:
+        kwargs["demosaic_algorithm"] = algorithm
+
+    with rawpy.imread(str(target)) as raw:
+        rgb = raw.postprocess(**kwargs)
+    if opts.exposure:
+        rgb = CameraProfile("exposure", exposure=opts.exposure).apply(rgb)
+    if opts.profile is not None:
+        rgb = opts.profile.apply(rgb)
 
     return DecodeResult(from_rgb16(rgb), orientation_applied=True, decoder="rawpy")
 

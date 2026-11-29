@@ -32,7 +32,8 @@ from app.core import depth
 from app.core.codecs import encode_image, format_filter
 from app.core.commands import ImageOperationCommand, apply_exif, apply_image_operation
 from app.core.document import ImageDocument
-from app.core.exif import embed_exif, supports_exif_write
+from app.core.exif import embed_exif, read_exif, supports_exif_write
+from app.core.formats import is_raw_path, module_available
 from app.core.image_ops import (
     TextBox,
     crop_image,
@@ -49,12 +50,14 @@ from app.core.image_ops import (
     suggest_adjustment,
 )
 from app.core.pipeline import ImagePipeline
+from app.core.raw import RawOptions, load_profiles
 from app.ui.actions import ActionRegistry
 from app.ui.canvas import CanvasView
 from app.ui.compress_dialog import CompressDialog
 from app.ui.exif_dialog import ExifDialog
 from app.ui.icons import make_icon
 from app.ui.image_dialogs import AdjustDialog, ExportDialog, ResizeDialog
+from app.ui.raw_dialog import RawDialog
 from app.ui.text_tool import TextToolDialog
 from app.ui.theme import enable_dark_title_bar
 from app.utils.files import (
@@ -108,6 +111,7 @@ class MainWindow(QMainWindow):
         self._adjust_dialog: AdjustDialog | None = None
         self._adjust_values: tuple[int, int, int, int] = (0, 0, 0, 0)
         self._text_dialog: TextToolDialog | None = None
+        self._last_raw_options = RawOptions()
         self._preview_cache: dict[str, object] = {}
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
@@ -178,7 +182,12 @@ class MainWindow(QMainWindow):
         self._cancel_adjust_dialog()
         self._cancel_text_session()
         target = Path(path)
-        if not self._document.load(target):
+        raw_options = None
+        if is_raw_path(target) and module_available("rawpy"):
+            raw_options, accepted = self._choose_raw_options(target)
+            if not accepted:
+                return False
+        if not self._document.load(target, raw_options=raw_options):
             detail = self._document.last_error
             message = f"无法打开图片：\n{target}"
             if detail:
@@ -193,6 +202,18 @@ class MainWindow(QMainWindow):
         self._remember_directory(target)
         self.statusBar().showMessage(f"已打开 {target.name}", 5000)
         return True
+
+    def _choose_raw_options(self, target: Path):
+        """Ask for decode settings before handing a RAW file to libraw."""
+        camera_hint = ""
+        metadata = read_exif(target)
+        if metadata is not None:
+            camera_hint = dict(metadata.technical_rows()).get("相机", "")
+        dialog = RawDialog(self._last_raw_options, load_profiles(), camera_hint, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None, False
+        self._last_raw_options = dialog.options
+        return self._last_raw_options, True
 
     def save_to(self, path: str | Path, *, quality: int | None = None) -> bool:
         """Save to an explicit path, reporting failures to the user."""
@@ -1119,12 +1140,12 @@ class MainWindow(QMainWindow):
         )
 
     def _preview_source(self, quality: str) -> QImage:
-        """A copy of the document scaled down for ``quality``."""
+        """A copy of the document scaled down for ``quality``.
+
+        High-depth documents stay 16-bit so the GPU preview shader runs on the
+        same precision as the final commit.
+        """
         document = self._document.image
-        # Previews are display-sized; converting first keeps Qt's scaler and the
-        # 8-bit GPU preview path away from 16-bit storage.
-        if depth.is_deep(document):
-            document = depth.to_8bit(document)
         longest = max(document.width(), document.height())
         target = PREVIEW_COARSE if quality == "coarse" else self._fine_preview_longest()
         target = min(target, longest)
@@ -1136,12 +1157,17 @@ class MainWindow(QMainWindow):
             return cached[1]
 
         scale = target / longest
-        preview = document.scaled(
-            max(1, round(document.width() * scale)),
-            max(1, round(document.height() * scale)),
-            Qt.AspectRatioMode.IgnoreAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
+        width = max(1, round(document.width() * scale))
+        height = max(1, round(document.height() * scale))
+        if depth.is_deep(document):
+            preview = resize_image(document, width, height)
+        else:
+            preview = document.scaled(
+                width,
+                height,
+                Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
         self._preview_cache[quality] = (target, preview)
         return preview
 

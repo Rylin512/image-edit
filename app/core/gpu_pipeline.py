@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 
+import numpy as np
 from PySide6.QtGui import (
     QGuiApplication,
     QImage,
@@ -25,16 +26,21 @@ from PySide6.QtGui import (
 )
 from PySide6.QtOpenGL import (
     QOpenGLFramebufferObject,
+    QOpenGLFramebufferObjectFormat,
     QOpenGLShader,
     QOpenGLShaderProgram,
     QOpenGLTexture,
 )
 
+from app.core import depth
 from app.core.image_ops import apply_alpha
 
 logger = logging.getLogger(__name__)
 
 GL_TRIANGLES = 0x0004
+GL_RGBA = 0x1908
+GL_UNSIGNED_SHORT = 0x1403
+GL_RGBA16 = 0x805B
 MAX_BLUR_RADIUS = 8
 SOFTWARE_PLATFORMS = frozenset({"offscreen", "minimal", "vnc", "webgl"})
 
@@ -66,7 +72,9 @@ float grey_level(vec3 c) {
     return to_srgb(vec3(dot(to_linear(c), vec3(0.2126, 0.7152, 0.0722)))).r;
 }
 
-vec3 source_pixel() { return texture(src, vec2(uv.x, 1.0 - uv.y)).rgb; }
+vec4 source_rgba() { return texture(src, vec2(uv.x, 1.0 - uv.y)); }
+vec3 source_pixel() { return source_rgba().rgb; }
+float source_alpha() { return source_rgba().a; }
 """
 
 _COLOUR = _COMMON + """
@@ -98,20 +106,20 @@ void main() {
         vec3 boosted = apply_saturation(c, 1.0 + vibrance);
         c = mix(c, boosted, weight);
     }
-    fragColor = vec4(c, 1.0);
+    fragColor = vec4(c, source_alpha());
 }
 """
 
 _GREY = _COMMON + """
 void main() {
     float g = grey_level(source_pixel());
-    fragColor = vec4(g, g, g, 1.0);
+    fragColor = vec4(g, g, g, source_alpha());
 }
 """
 
 _INVERT = _COMMON + """
 void main() {
-    fragColor = vec4(1.0 - source_pixel(), 1.0);
+    fragColor = vec4(1.0 - source_pixel(), source_alpha());
 }
 """
 
@@ -125,7 +133,7 @@ void main() {
         texture(lut, vec2(c.g, 0.5)).g,
         texture(lut, vec2(c.b, 0.5)).b
     );
-    fragColor = vec4(mapped, 1.0);
+    fragColor = vec4(mapped, source_alpha());
 }
 """
 
@@ -141,7 +149,7 @@ void main() {
             total += texture(src, origin + step * float(i)).rgb;
         }
     }
-    fragColor = vec4(total / float(2 * radius + 1), 1.0);
+    fragColor = vec4(total / float(2 * radius + 1), source_alpha());
 }
 """
 
@@ -176,7 +184,7 @@ void main() {
             ++slot;
         }
     }
-    fragColor = vec4(median9(reds), median9(greens), median9(blues), 1.0);
+    fragColor = vec4(median9(reds), median9(greens), median9(blues), source_alpha());
 }
 """
 
@@ -321,13 +329,17 @@ class GpuPipeline:
             raise ValueError("image operation needs a valid image")
 
         self._context.makeCurrent(self._surface)
+        deep = depth.is_deep(image)
         width, height = image.width(), image.height()
         program = self._program(fragment)
 
-        texture = QOpenGLTexture(image.convertToFormat(QImage.Format.Format_RGBA8888))
-        texture.setMinificationFilter(QOpenGLTexture.Filter.Nearest)
-        texture.setMagnificationFilter(QOpenGLTexture.Filter.Nearest)
-        texture.setWrapMode(QOpenGLTexture.WrapMode.ClampToEdge)
+        if deep:
+            texture = self._texture16(image)
+        else:
+            texture = QOpenGLTexture(image.convertToFormat(QImage.Format.Format_RGBA8888))
+            texture.setMinificationFilter(QOpenGLTexture.Filter.Nearest)
+            texture.setMagnificationFilter(QOpenGLTexture.Filter.Nearest)
+            texture.setWrapMode(QOpenGLTexture.WrapMode.ClampToEdge)
         lut_texture = None
         if lut is not None:
             lut_texture = QOpenGLTexture(lut)
@@ -336,7 +348,11 @@ class GpuPipeline:
             lut_texture.setWrapMode(QOpenGLTexture.WrapMode.ClampToEdge)
 
         try:
-            fbo = QOpenGLFramebufferObject(width, height)
+            fbo = (
+                self._framebuffer16(width, height)
+                if deep
+                else QOpenGLFramebufferObject(width, height)
+            )
             if not fbo.isValid():
                 raise RuntimeError("framebuffer object is invalid")
             fbo.bind()
@@ -358,14 +374,81 @@ class GpuPipeline:
 
             self._functions.glDrawArrays(GL_TRIANGLES, 0, 3)
             program.release()
+            if deep:
+                result = self._read16(fbo, width, height)
+            else:
+                result = fbo.toImage().convertToFormat(QImage.Format.Format_RGB32)
             fbo.release()
-            result = fbo.toImage().convertToFormat(QImage.Format.Format_RGB32)
         finally:
             if lut_texture is not None:
                 lut_texture.destroy()
             texture.destroy()
 
-        if image.hasAlphaChannel():
+        if not deep and image.hasAlphaChannel():
             result = result.convertToFormat(QImage.Format.Format_ARGB32)
             apply_alpha(result, image)
         return result
+
+    # -- 16-bit resources ------------------------------------------------
+    @staticmethod
+    def _texture16(image: QImage) -> QOpenGLTexture:
+        channels = depth.channels16(image)
+        texture = QOpenGLTexture(QOpenGLTexture.Target.Target2D)
+        texture.setFormat(QOpenGLTexture.TextureFormat.RGBA16_UNorm)
+        texture.setSize(image.width(), image.height())
+        texture.setMipLevels(1)
+        texture.allocateStorage(
+            QOpenGLTexture.PixelFormat.RGBA,
+            QOpenGLTexture.PixelType.UInt16,
+        )
+        payloads = (
+            channels.tobytes(),
+            channels.data,
+            int(channels.ctypes.data),
+        )
+        last_error: Exception | None = None
+        for payload in payloads:
+            try:
+                texture.setData(
+                    QOpenGLTexture.PixelFormat.RGBA,
+                    QOpenGLTexture.PixelType.UInt16,
+                    payload,
+                )
+                last_error = None
+                break
+            except TypeError as exc:
+                last_error = exc
+        if last_error is not None:
+            raise RuntimeError("QOpenGLTexture rejected the 16-bit buffer") from last_error
+        texture.setMinificationFilter(QOpenGLTexture.Filter.Nearest)
+        texture.setMagnificationFilter(QOpenGLTexture.Filter.Nearest)
+        texture.setWrapMode(QOpenGLTexture.WrapMode.ClampToEdge)
+        return texture
+
+    @staticmethod
+    def _framebuffer16(width: int, height: int) -> QOpenGLFramebufferObject:
+        frame_format = QOpenGLFramebufferObjectFormat()
+        frame_format.setInternalTextureFormat(GL_RGBA16)
+        return QOpenGLFramebufferObject(width, height, frame_format)
+
+    def _read16(self, fbo: QOpenGLFramebufferObject, width: int, height: int) -> QImage:
+        raw = np.empty((height, width, 4), dtype=np.uint16)
+        last_error: Exception | None = None
+        for target in (raw.data, raw, int(raw.ctypes.data)):
+            try:
+                self._functions.glReadPixels(
+                    0,
+                    0,
+                    width,
+                    height,
+                    GL_RGBA,
+                    GL_UNSIGNED_SHORT,
+                    target,
+                )
+                last_error = None
+                break
+            except TypeError as exc:  # binding differences between PySide6 builds
+                last_error = exc
+        if last_error is not None:
+            raise RuntimeError("glReadPixels rejected the 16-bit buffer") from last_error
+        return depth.from_channels16(np.ascontiguousarray(np.flipud(raw)))

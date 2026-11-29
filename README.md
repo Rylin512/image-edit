@@ -37,7 +37,7 @@ image-edit 把「读图 → 编辑 → 保存」做成一个可直接交付的�
 - **能用的编辑器**：打开 PNG / JPEG / BMP / WebP / GIF / TIFF，旋转、镜像、裁剪、调尺寸、调色、降噪、均衡化，读写 EXIF 元数据，拖动/缩放/旋转文字框，按参数有损/无损压缩导出，原子保存为 PNG / JPEG / WebP / BMP / TIFF。
 - **16 位工作管线**：文档统一以 16 位/通道存储，所有颜色、几何、降噪与文字合成在 float32 上完成；RAW 以 16 位解码，PNG / TIFF 可原样保存 16 位。
 - **可插拔的格式**：装了可选组件就能直接打开 DNG / CR2 / ARW / NEF 等相机 RAW，以及 HEIF / AVIF / JPEG XL / PSD / JPEG 2000 等扩展格式；解码器与压缩编码器都有注册表，新增格式只需注册一个插件。
-- **GPU 与 CPU 双路径**：8 位预览与 8 位输入继续走离屏 OpenGL 着色器；16 位文档自动切到 NumPy float32 的 CPU 路径，结果在 16 位容器里往返。
+- **16 位 GPU 实时反馈**：色彩与降噪的着色器同时支持 RGBA8 与 RGBA16 纹理；高位深文档与调整对话框的实时预览直接走 GPU，驱动或绑定不支持时自动回退 NumPy float32 CPU。
 - **可扩展的骨架**：`core / ui / utils` 分层；图像操作用纯函数表达，撤销、菜单、快捷键、状态栏刷新都由框架代劳；新增操作可以先只写 CPU 版本。
 - **可交付的桌面应用**：`run.bat` 一键建环境并启动；PyInstaller 生成免安装便携版；Inno Setup 生成当前用户安装包；CI 在 Windows 上自动产出 zip 与安装程序。
 
@@ -49,6 +49,8 @@ image-edit 把「读图 → 编辑 → 保存」做成一个可直接交付的�
 |---|---|
 | 打开与拖放 | 文件对话框或拖入窗口打开；内置 PNG、JPEG、BMP、WebP、GIF、TIFF、ICO、PPM、TGA、SVG，安装可选组件后支持相机 RAW 与更多容器格式；16 位 PNG/TIFF 与 16 位 RAW 保留位深 |
 | 高位深管线 | 16 位/通道存储（`QImage::Format_RGBA64`）+ float32 运算；几何、调色、降噪、文字、直方图都支持 16 位，不再在编辑时降到 8 位 |
+| 16 位 GPU | 色彩/降噪着色器按位深选择 RGBA8 或 RGBA16 纹理与 FBO；调整对话框的实时预览与最终提交同精度，失败自动回退 CPU |
+| RAW 解码设置 | 打开 RAW 时可选白平衡、曝光补偿、去马赛克算法与相机配置；JSON 配置放用户目录即可自动发现 |
 | 平滑画布 | 滚轮以光标为锚点缓动缩放（1%–3200%），左键或中键拖拽平移，支持适应窗口与 100% |
 | 旋转与镜像 | 左右 90°、180°、水平/垂直镜像；90° 整数倍变换不重采样像素 |
 | 调整尺寸 | 按像素修改宽高，可锁定比例，平滑重采样 |
@@ -95,7 +97,7 @@ flowchart TD
     CANVAS -. 视图可选 .-> GLVIEW["QOpenGLWidget 视口<br/>GPU 合成"]
     DIALOGS --> PIPE
     UNDO --> PIPE["core/pipeline.py<br/>ImagePipeline：GPU / CPU 分派"]
-    PIPE --> GPU["core/gpu_pipeline.py<br/>8 位离屏 OpenGL · GLSL 着色器"]
+    PIPE --> GPU["core/gpu_pipeline.py<br/>RGBA8/RGBA16 离屏 OpenGL · GLSL 着色器"]
     PIPE --> OPS["core/image_ops.py<br/>纯函数：变换 · 调色 · 一键美化 · 马赛克 · 文字框"]
     PIPE --> FILT["core/filters.py<br/>均值 / 高斯 / 中值降噪"]
     OPS --> PX["core/pixels.py<br/>NumPy float32 运算"]
@@ -118,7 +120,7 @@ flowchart TD
     CODECS -. 可选组件 .-> EXTMOD
 ```
 
-启动时 `ImagePipeline` 探测离屏 OpenGL 上下文：可用则把 8 位输入/预览的色彩调整、灰度、反色、均衡化、三种降噪分派给着色器，画布也换成 OpenGL 视口；不可用则留在 CPU。16 位文档绕过 8 位着色器，统一走 `pixels` 的 float32 CPU 路径。旋转、镜像、裁剪、缩放始终在 CPU——它们受限于内存拷贝而非算术。
+启动时 `ImagePipeline` 探测离屏 OpenGL 上下文：可用则把色彩调整、灰度、反色、均衡化与三种降噪分派给着色器，画布也换成 OpenGL 视口。着色器按图像位深选择 RGBA8 或 RGBA16 纹理与 FBO，16 位结果用 `glReadPixels` 读回；任何纹理/回读绑定失败都会整次回退到 `pixels` 的 float32 CPU 路径。等价化在 16 位下走 CPU（GPU 的 LUT 是 8 位），旋转、镜像、裁剪、缩放始终在 CPU。
 
 ### 关键对象
 
@@ -314,7 +316,8 @@ python -m app
 ### RAW 与扩展格式
 
 - 安装 `requirements-optional.txt`（或 `pip install .[all]`）后，打开对话框、拖放与格式过滤器会自动包含 RAW 与扩展格式。
-- RAW 由 rawpy/libraw 解码为 16 位 sRGB 视图，可以继续做裁剪、调色、压缩导出；`Ctrl+S` 会自动转为「另存为」，因为 RAW 本身不是可写目标。
+- RAW 由 rawpy/libraw 解码为 16 位 sRGB 视图。打开时会先弹出「RAW 解码设置」：白平衡（相机原值 / 自动 / 日光）、曝光补偿（±5 EV）、去马赛克算法（AHD/DCB/DHT/VNG/PPG/线性）和相机配置。设置只在本次打开生效，可继续做裁剪、调色、压缩导出；`Ctrl+S` 会自动转为「另存为」，因为 RAW 本身不是可写目标。
+- 相机配置是 JSON 文件，放在用户数据目录的 `camera_profiles/` 下会自动出现在选择框里；格式见[扩展指南](#扩展指南)。配置文件在解码后的线性 sRGB 空间施加 3×3 矩阵和曝光，适合做相机/镜头风格的色彩签名，不是完整的 DCP/ICC 引擎。
 - HEIC/HEIF 与 JPEG XL 需要额外的 Pillow 插件；没安装时打开文件会提示缺哪个组件，而不是静默失败。
 - 解码器与编码器都是注册表，新增格式的写法见[扩展指南](#扩展指南)。
 
@@ -338,6 +341,7 @@ image-edit/
 │   │   ├── depth.py         # 16 位 RGBA64 工作容器与 float32 数组互转
 │   │   ├── pixels.py        # NumPy float32 运算：几何 / 调色 / 均衡化 / 降噪 / 马赛克
 │   │   ├── depth_io.py      # 16 位 PNG / TIFF 写入（zlib / Deflate）
+│   │   ├── raw.py           # RAW 解码选项与 JSON 相机配置（矩阵 / 曝光）
 │   │   ├── commands.py      # QUndoStack 图像操作与 EXIF 编辑封装
 │   │   ├── exif.py          # 纯标准库 EXIF：解析、编辑、JPEG/PNG/WebP 写回
 │   │   ├── formats.py       # 解码注册表：Qt 回退 + RAW/Pillow/HEIF 插件与动态过滤器
@@ -356,6 +360,7 @@ image-edit/
 │   │   ├── text_tool.py     # 文字框覆盖层与属性对话框：拖动 / 缩放 / 旋转 / 样式
 │   │   ├── exif_dialog.py   # EXIF 信息：拍摄参数只读，常用字段可编辑
 │   │   ├── compress_dialog.py # 压缩导出：动态参数、实时体积估算
+│   │   ├── raw_dialog.py    # RAW 解码设置：白平衡 / 曝光 / 去马赛克 / 配置
 │   │   ├── actions.py       # ActionRegistry：声明式动作与菜单注册
 │   │   ├── icons.py         # QPainter 绘制的多倍率线性图标
 │   │   └── theme.py         # 深色主题、QSS、Windows 深色标题栏
@@ -364,7 +369,7 @@ image-edit/
 │   │   ├── logging.py       # 1 MB × 3 滚动日志
 │   │   └── paths.py         # 应用数据目录、PyInstaller 资源路径
 │   └── resources/           # icon.png / icon.ico
-├── tests/                   # 227 个测试：文档、命令、图像操作、位深、像素运算、降噪、管线、EXIF、文字框、格式、编码、压缩、裁剪、画布、主窗口、启动
+├── tests/                   # 241 个测试：文档、命令、图像操作、位深、像素运算、降噪、管线、EXIF、文字框、格式、编码、压缩、RAW 配置、裁剪、画布、主窗口、启动
 ├── scripts/
 │   ├── launch.py            # run.bat 的引导：虚拟环境、依赖哈希、启动
 │   └── make_icon.py         # 生成 PNG 与多尺寸 ICO
@@ -537,6 +542,28 @@ register_encoder(
 
 `backend` 目前支持 `"qt"` 与 `"pillow"`；如果新编码器需要其他库，在 `app/core/codecs.py` 的 `encode_image` 里增加一个分支即可，界面与参数校验无需改动。
 
+### 相机配置 JSON
+
+把文件放进用户数据目录下的 `camera_profiles/`（Windows 一般是
+`%LOCALAPPDATA%\Rylin512\ImageEdit\camera_profiles`），下次打开 RAW 就会出现在「相机配置」中：
+
+```json
+{
+  "name": "Canon R5 人像",
+  "camera": "Canon EOS R5",
+  "matrix": [
+    [1.0, 0.0, 0.0],
+    [0.0, 1.03, -0.03],
+    [0.0, 0.02, 1.01]
+  ],
+  "exposure": 0.15
+}
+```
+
+- `matrix` 是行主序 3×3，在解码后的线性 sRGB 上应用；`exposure` 以 EV 叠加（可省略）。
+- `camera` 用来按 EXIF 相机型号自动预选，可省略。
+- 这是 look 配置，不是 Adobe DCP/ICC 引擎；需要完整相机配置时请先在外部 RAW 软件里生成 16 位 TIFF 再打开。
+
 ### 添加自定义命令
 
 如果操作不是「整图替换」（例如将来的图层增删），直接继承 `QUndoCommand` 并 `push` 到 `window.undo_stack` 即可。`ExifCommand` 就是一个例子：它保存编辑前后的完整元数据块。
@@ -674,7 +701,8 @@ exe 未签名。可点击「更多信息 → 仍要运行」，或自行构建�
 - 「导出为指定大小」固定输出 JPEG；最低质量仍超过目标体积时会提示先缩小尺寸。
 - 文字框在确认后会烘焙进图片：撤销会移除整段文字，之后不能只调整其中某几个属性；需要改样式时请撤销后重新添加。
 - 只有 Windows 有打包脚本与 CI 产物；Linux/macOS 以源码运行为主。
-- GPU 着色器目前是 8 位：16 位文档会自动走 NumPy float32 的 CPU 路径；OpenGL 视口仍负责显示。16 位 GPU 纹理/着色器是后续工作。
+- 16 位 GPU 依赖 RGBA16 纹理、RGBA16 FBO 与 `glReadPixels` 的缓冲区绑定；个别驱动/绑定不支持时会自动回退 NumPy float32 CPU，此时大图调色会慢一些。
+- RAW 相机配置是线性 sRGB 的矩阵/曝光 look，不解析 Adobe DCP 或 ICC 相机配置文件，也没有相机/镜头校正数据库。
 - 16 位文档的几何与缩放也走 NumPy（双线性），与 8 位路径的 Qt 平滑缩放不是逐像素相同，但保持位深。
 - OpenGL 上下文不可用（远程桌面、虚拟机、旧驱动、无头环境）时自动回退软件渲染，此时 12 MP 上的降噪与调色会明显变慢。
 - 色彩预览期间画布显示的是缩小副本，确定后才写入全分辨率结果；高倍率下预览会略软。

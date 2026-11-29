@@ -100,6 +100,14 @@ def from_float(rgb: np.ndarray, alpha: np.ndarray | None = None) -> QImage:
     return QImage(data, width, height, width * 8, WORKING_FORMAT).copy()
 
 
+def from_channels16(channels: np.ndarray) -> QImage:
+    """Pack an ``H x W x 4`` uint16 RGBA array into the working format."""
+    channels = np.ascontiguousarray(channels, dtype=np.uint16)
+    height, width = channels.shape[:2]
+    data = channels.tobytes()
+    return QImage(data, width, height, width * 8, WORKING_FORMAT).copy()
+
+
 def from_rgb16(rgb16: np.ndarray) -> QImage:
     """Pack an ``H x W x 3`` uint16 array (RAW output) into the working format."""
     height, width = rgb16.shape[:2]

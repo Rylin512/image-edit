@@ -95,6 +95,33 @@ def test_text_box_bakes_into_the_16_bit_image() -> None:
     assert result.size() == working.size()
 
 
+def test_from_channels16_packs_rgba16() -> None:
+    channels = np.array(
+        [[[1000, 2000, 3000, 65535], [4000, 5000, 6000, 32768]]],
+        dtype=np.uint16,
+    )
+
+    image = depth.from_channels16(channels)
+
+    assert image.format() == depth.WORKING_FORMAT
+    assert image.pixelColor(0, 0).getRgb() == (4, 8, 12, 255)
+    assert image.pixelColor(1, 0).alpha() == 128
+
+
+def test_gpu_16_bit_path_when_a_context_is_available() -> None:
+    from app.core.gpu_pipeline import GpuPipeline
+
+    gpu = GpuPipeline.create()
+    if gpu is None:
+        pytest.skip("no OpenGL context in this environment")
+    working = depth.to_working(make_image())
+
+    result = gpu.invert_colors(working)
+
+    assert depth.is_deep(result)
+    assert result.pixelColor(0, 0).getRgb()[:3] == (225, 195, 165)
+
+
 def test_png16_keeps_bit_depth_in_the_header() -> None:
     working = depth.to_working(make_image())
 

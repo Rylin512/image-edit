@@ -436,6 +436,19 @@ def test_preview_source_keeps_small_images_as_they_are(window: MainWindow) -> No
     assert preview.pixelColor(0, 0).getRgb() == image.pixelColor(0, 0).getRgb()
 
 
+def test_preview_keeps_16_bit_precision(window: MainWindow) -> None:
+    from app.core import depth
+
+    image = QImage(4000, 3000, QImage.Format.Format_RGB32)
+    image.fill(QColor("#336699"))
+    window.document.replace_image(image, modified=False)
+
+    preview = window._preview_source("coarse")
+
+    assert depth.is_deep(preview)
+    assert preview.width() == PREVIEW_COARSE
+
+
 def test_preview_keeps_the_zoom_level(window: MainWindow, sample_image_path: Path) -> None:
     assert window.load_path(sample_image_path)
     window.resize(900, 700)

@@ -74,13 +74,13 @@ class ImageDocument(QObject):
     def display_name(self) -> str:
         return self._path.name if self._path is not None else "未命名"
 
-    def load(self, path: str | Path) -> bool:
+    def load(self, path: str | Path, *, raw_options=None) -> bool:
         """Load an image from disk, applying its EXIF orientation if present.
 
         The document is left untouched when reading fails.
         """
         target = Path(path)
-        result = formats.load_image(target)
+        result = formats.load_image(target, raw_options=raw_options)
         if result.image.isNull():
             self._last_error = result.error or "无法读取图片"
             logger.warning("Could not load image: %s (%s)", target, result.error)
