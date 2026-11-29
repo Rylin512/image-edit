@@ -51,6 +51,7 @@ _HIT_RADIUS = 9.0
 _HANDLE_SIZE = 9.0
 _MIN_SELECTION_PX = 24.0
 _MASK_COLOR = QColor(6, 8, 12, 150)
+_EMPTY_MASK_COLOR = QColor(6, 8, 12, 90)
 _ACCENT = QColor("#5b8cff")
 
 
@@ -96,10 +97,19 @@ class CropOverlay(QWidget):
     def is_active(self) -> bool:
         return self._active
 
-    def start(self, aspect_ratio: float | None = None) -> None:
-        """Show the overlay with a full-image selection.
+    def start(
+        self,
+        aspect_ratio: float | None = None,
+        *,
+        initial: QRectF | None = None,
+        accept_label: str | None = None,
+    ) -> None:
+        """Show the overlay.
 
         ``aspect_ratio`` locks width / height; ``None`` allows free resizing.
+        ``initial`` seeds the selection (the whole image when omitted); pass an
+        empty rectangle for tools where the user must draw the box first.
+        ``accept_label`` renames the confirm button, for example "应用打码".
         """
         if not self._canvas.has_image:
             return
@@ -107,16 +117,25 @@ class CropOverlay(QWidget):
         # Only a positive ratio may lock the selection. Treat anything else as
         # free cropping so an invalid value can never reach the ratio math.
         self._aspect = aspect_ratio if aspect_ratio and aspect_ratio > 0.0 else None
-        self._selection = self._initial_selection(self._aspect)
+        if initial is None:
+            self._selection = self._initial_selection(self._aspect)
+        else:
+            self._selection = QRectF(initial).intersected(self._canvas.image_rect())
+        self._apply_button.setText(accept_label or "应用裁剪")
         self._mode = _Handle.NONE
         self._drag_moved = False
         self._active = True
+        self._sync_accept_button()
         self.setGeometry(self._canvas.viewport().rect())
         self.show()
         self.raise_()
         self._position_buttons()
         self.setFocus(Qt.FocusReason.OtherFocusReason)
         self.update()
+
+    def _sync_accept_button(self) -> None:
+        rect = self.crop_rect()
+        self._apply_button.setEnabled(rect.width() >= 1 and rect.height() >= 1)
 
     def cancel(self) -> None:
         if not self._active:
@@ -365,6 +384,7 @@ class CropOverlay(QWidget):
         else:
             self._selection = self._resize_selection(pointer)
         self._drag_moved = True
+        self._sync_accept_button()
         self.update()
         event.accept()
 
@@ -376,6 +396,7 @@ class CropOverlay(QWidget):
         if self._mode is _Handle.NEW and not self._drag_moved:
             self._selection = self._selection_before_new
         self._mode = _Handle.NONE
+        self._sync_accept_button()
         self._update_cursor(event.position())
         self.update()
         event.accept()
@@ -448,7 +469,12 @@ class CropOverlay(QWidget):
         selection = self._selection_view()
 
         if selection.width() <= 0.0 or selection.height() <= 0.0:
-            painter.fillRect(widget, _MASK_COLOR)
+            painter.fillRect(widget, _EMPTY_MASK_COLOR)
+            painter.setPen(QColor(238, 244, 253, 210))
+            hint = QFont()
+            hint.setPixelSize(15)
+            painter.setFont(hint)
+            painter.drawText(widget, Qt.AlignmentFlag.AlignCenter, "拖动鼠标框选区域")
             return
 
         painter.fillRect(

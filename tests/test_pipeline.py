@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from PySide6.QtCore import QRect
 from PySide6.QtGui import QColor, QImage
 
 from app.core import filters, image_ops
@@ -60,3 +61,14 @@ def test_software_pipeline_keeps_transparency(qapp) -> None:
 
     assert result.pixelColor(0, 0).alpha() == 128
     assert result.pixelColor(1, 0).alpha() == 64
+
+
+def test_software_pipeline_pixelates_like_the_direct_function(qapp) -> None:
+    pipeline = ImagePipeline(prefer_gpu=False)
+    image = sample_image(48, 32)
+    rect = QRect(8, 6, 24, 18)
+
+    assert_same_pixels(
+        pipeline.pixelate_region(image, rect),
+        image_ops.pixelate_region(image, rect),
+    )

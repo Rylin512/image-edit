@@ -806,3 +806,58 @@ def test_one_click_enhance_is_a_single_undoable_step(
 
     window.undo_stack.undo()
     assert window.document.image.pixelColor(0, 0) == before
+
+
+def test_mosaic_opens_without_a_selection(
+    window: MainWindow, sample_image_path: Path, qapp
+) -> None:
+    assert window.load_path(sample_image_path)
+    window.resize(900, 700)
+    window.show()
+    qapp.processEvents()
+
+    window._begin_mosaic()
+
+    overlay = window.canvas._crop_overlay
+    assert overlay.is_active
+    assert overlay.crop_rect().isEmpty()
+    assert not overlay._apply_button.isEnabled()
+    assert overlay._apply_button.text() == "应用打码"
+
+
+def test_mosaic_selection_appears_after_dragging(
+    window: MainWindow, sample_image_path: Path, qapp
+) -> None:
+    assert window.load_path(sample_image_path)
+    window.resize(900, 700)
+    window.show()
+    qapp.processEvents()
+    window._begin_mosaic()
+    overlay = window.canvas._crop_overlay
+
+    # Drag inside the displayed picture (small images are shown at 1:1).
+    view = overlay._image_view()
+    start = QPoint(int(view.left()) + 3, int(view.top()) + 3)
+    end = QPoint(int(view.right()) - 3, int(view.bottom()) - 3)
+    QTest.mousePress(overlay, Qt.MouseButton.LeftButton, pos=start)
+    QTest.mouseMove(overlay, end)
+    QTest.mouseRelease(overlay, Qt.MouseButton.LeftButton, pos=end)
+
+    assert not overlay.crop_rect().isEmpty()
+    assert overlay._apply_button.isEnabled()
+
+
+def test_confirming_an_empty_mosaic_selection_changes_nothing(
+    window: MainWindow, sample_image_path: Path, qapp
+) -> None:
+    assert window.load_path(sample_image_path)
+    window.resize(900, 700)
+    window.show()
+    qapp.processEvents()
+    window._begin_mosaic()
+    depth = window.undo_stack.count()
+
+    window.canvas._crop_overlay.accept_crop()
+
+    assert window.undo_stack.count() == depth
+    assert window.canvas._crop_overlay.is_active

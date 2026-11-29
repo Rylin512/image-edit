@@ -507,6 +507,13 @@ def equalize(image: QImage) -> QImage:
 DARK_MEAN = 108.0
 BRIGHT_MEAN = 170.0
 FLAT_STDEV = 44.0
+# Where "one click" aims: just under mid-grey, and never more than this much
+# clipping. Brightening past that is what made the first version look washed out.
+TARGET_MEAN = 118.0
+TARGET_TOLERANCE = 8.0
+MAX_CLIP = 0.01
+BRIGHTEN_LIMIT = 20
+DARKEN_LIMIT = 18
 MOSAIC_BLOCK = 12
 TEXT_DEFAULT_RATIO = 0.055
 MIN_TEXT_SIZE = 4
@@ -567,40 +574,90 @@ def _weighted_stdev(counts: list[int], mean: float) -> float:
     return sqrt(variance)
 
 
+def _simulate_levels(luma_counts: list[int], brightness: int, contrast: int) -> tuple[float, float]:
+    """Apply the colour lookup table to the histogram without touching pixels.
+
+    Returns the resulting mean level and the fraction of pixels pushed to pure
+    black or white, which is how the suggestion avoids washing a photo out.
+    """
+    total = sum(luma_counts)
+    if total <= 0:
+        return 0.0, 0.0
+    lut = _channel_lut(brightness, contrast)
+    moved = [0] * 256
+    for value, count in enumerate(luma_counts):
+        if count:
+            moved[lut[value]] += count
+    mean = sum(value * count for value, count in enumerate(moved)) / total
+    clipped = (moved[0] + moved[255]) / total
+    return mean, clipped
+
+
 def suggest_adjustment(image: QImage) -> ColorAdvice:
     """Read the histogram and decide where the colour sliders should go.
 
     This is the point of the feature: the user does not have to know what a
     histogram is, or that "washed out" means "a small standard deviation". The
     program measures it and says so in one sentence.
+
+    Every candidate is simulated against the sampled histogram first, so the
+    result can neither drift past the target brightness nor clip a meaningful
+    part of the picture into pure white.
     """
     _require_image(image)
-    red, green, blue = histogram(image)
+    red, green, blue = histogram(image, sample_size=512)
     luma = [0.299 * red[i] + 0.587 * green[i] + 0.114 * blue[i] for i in range(256)]
 
+    total = sum(luma)
     mean = _weighted_mean(luma)
     stdev = _weighted_stdev(luma, mean)
 
-    notes: list[str] = []
+    if total <= 0 or (DARK_MEAN <= mean <= BRIGHT_MEAN and stdev >= FLAT_STDEV):
+        return ColorAdvice(notes=("明暗和色彩已经不错，不需要调整",))
+
     brightness = 0
     if mean < DARK_MEAN:
-        brightness = min(55, round((128.0 - mean) / 3.0))
-        notes.append("整体偏暗，已提亮")
+        brightness = min(BRIGHTEN_LIMIT, max(1, round((TARGET_MEAN - mean) / 2.55)))
     elif mean > BRIGHT_MEAN:
-        brightness = max(-45, round((128.0 - mean) / 4.0))
-        notes.append("整体偏亮，已压暗")
+        brightness = max(-DARKEN_LIMIT, min(-1, round((TARGET_MEAN - mean) / 2.55)))
 
-    contrast = 0
-    if stdev < FLAT_STDEV:
-        contrast = 28
+    contrast = 16 if stdev < FLAT_STDEV else 0
+
+    # Photos that already contain pure white or black should not be penalised
+    # for it: only the clipping this adjustment would add counts.
+    base_clip = (luma[0] + luma[255]) / total if total else 0.0
+    clip_limit = max(MAX_CLIP, base_clip + 0.005)
+
+    if brightness > 0:
+        # Back off until the simulated result stays inside the target band and
+        # does not clip: this is what stops "one click" from over-brightening.
+        while brightness > 0:
+            out_mean, clipped = _simulate_levels(luma, brightness, contrast)
+            if out_mean <= TARGET_MEAN + TARGET_TOLERANCE and clipped <= clip_limit:
+                break
+            brightness -= 1
+    elif brightness < 0:
+        while brightness < 0:
+            out_mean, clipped = _simulate_levels(luma, brightness, contrast)
+            if out_mean >= TARGET_MEAN - TARGET_TOLERANCE and clipped <= clip_limit:
+                break
+            brightness += 1
+
+    if contrast and _simulate_levels(luma, brightness, contrast)[1] > clip_limit:
+        contrast = 0
+
+    notes: list[str] = []
+    if brightness > 0:
+        notes.append("整体偏暗，已按直方图提亮")
+    elif brightness < 0:
+        notes.append("整体偏亮，已按直方图压暗")
+    if contrast:
         notes.append("画面发灰，已提高对比度")
-
-    vibrance = 0
-    if brightness or contrast:
-        vibrance = 16
+    vibrance = 10 if contrast else 0
+    if vibrance:
         notes.append("顺手加了一点自然饱和度")
 
-    if not notes:
+    if not (brightness or contrast):
         return ColorAdvice(notes=("明暗和色彩已经不错，不需要调整",))
     return ColorAdvice(
         brightness=brightness,

@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 
 import numpy as np
+from PySide6.QtCore import QRect
 from PySide6.QtGui import (
     QGuiApplication,
     QImage,
@@ -23,6 +24,7 @@ from PySide6.QtGui import (
     QOpenGLFunctions,
     QSurfaceFormat,
     QVector2D,
+    QVector4D,
 )
 from PySide6.QtOpenGL import (
     QOpenGLFramebufferObject,
@@ -33,7 +35,7 @@ from PySide6.QtOpenGL import (
 )
 
 from app.core import depth
-from app.core.image_ops import apply_alpha
+from app.core.image_ops import MOSAIC_BLOCK, apply_alpha
 
 logger = logging.getLogger(__name__)
 
@@ -188,6 +190,32 @@ void main() {
 }
 """
 
+_PIXELATE = _COMMON + """
+uniform vec2 area_min;  // top-left of the region, in source uv
+uniform vec2 area_max;  // bottom-right of the region, in source uv
+uniform vec2 block_uv;  // block size in uv units
+
+void main() {
+    vec2 source_uv = vec2(uv.x, 1.0 - uv.y);
+    vec3 colour;
+    if (source_uv.x >= area_min.x && source_uv.x <= area_max.x
+        && source_uv.y >= area_min.y && source_uv.y <= area_max.y) {
+        vec2 cell = area_min + floor((source_uv - area_min) / block_uv) * block_uv;
+        vec3 total = vec3(0.0);
+        for (int row = 0; row < 8; ++row) {
+            for (int column = 0; column < 8; ++column) {
+                vec2 tap = cell + (vec2(float(column), float(row)) + 0.5) * block_uv / 8.0;
+                total += texture(src, clamp(tap, area_min, area_max)).rgb;
+            }
+        }
+        colour = total / 64.0;
+    } else {
+        colour = texture(src, source_uv).rgb;
+    }
+    fragColor = vec4(colour, source_alpha());
+}
+"""
+
 
 class GpuPipeline:
     """Offscreen OpenGL renderer for the compute-heavy operations."""
@@ -302,6 +330,31 @@ class GpuPipeline:
             {"texel": QVector2D(1.0 / image.width(), 1.0 / image.height())},
         )
 
+    def pixelate_region(self, image: QImage, rect: QRect, block: int = MOSAIC_BLOCK) -> QImage:
+        """Mosaic one rectangle: average 4x4 taps per block, leave the rest alone."""
+        target = rect.normalized().intersected(image.rect())
+        if target.isEmpty():
+            raise ValueError("mosaic area is outside the image")
+        width, height = image.width(), image.height()
+        columns = max(1, target.width() // block)
+        rows = max(1, target.height() // block)
+        area_min = QVector2D(target.x() / width, target.y() / height)
+        area_max = QVector2D(
+            (target.x() + target.width()) / width,
+            (target.y() + target.height()) / height,
+        )
+        # Match the CPU grid exactly: it divides the region into whole blocks,
+        # so the effective block size is region / block count.
+        block_uv = QVector2D(
+            target.width() / columns / width,
+            target.height() / rows / height,
+        )
+        return self._render(
+            _PIXELATE,
+            image,
+            {"area_min": area_min, "area_max": area_max, "block_uv": block_uv},
+        )
+
     # -- rendering -------------------------------------------------------
     def _program(self, fragment: str) -> QOpenGLShaderProgram:
         program = self._programs.get(fragment)
@@ -365,7 +418,9 @@ class GpuPipeline:
                 lut_texture.bind(1)
                 program.setUniformValue1i("lut", 1)
             for name, value in uniforms.items():
-                if isinstance(value, QVector2D):
+                if isinstance(value, QVector4D):
+                    program.setUniformValue(name, value)
+                elif isinstance(value, QVector2D):
                     program.setUniformValue(name, value)
                 elif isinstance(value, int):
                     program.setUniformValue1i(name, value)
