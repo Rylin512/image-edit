@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import sqrt
 
-from PySide6.QtCore import QBuffer, QIODevice, QPointF, QRect, Qt
+from PySide6.QtCore import QBuffer, QIODevice, QPointF, QRect, QSizeF, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -449,10 +449,29 @@ DARK_MEAN = 108.0
 BRIGHT_MEAN = 170.0
 FLAT_STDEV = 44.0
 MOSAIC_BLOCK = 12
-CAPTION_RATIO = 0.055
-CAPTION_POSITIONS = ("top", "center", "bottom")
+TEXT_DEFAULT_RATIO = 0.055
+MIN_TEXT_SIZE = 4
+MAX_TEXT_SIZE = 2000
 QUALITY_FLOOR = 25
 QUALITY_CEILING = 95
+
+
+@dataclass(frozen=True)
+class TextBox:
+    """An editable text block placed on the canvas, in image coordinates.
+
+    ``center`` and ``rotation`` position the block; the text is laid out
+    centred on that point, so the same box paints identically in the canvas
+    preview and in the baked image.
+    """
+
+    text: str
+    center: QPointF
+    font_family: str = ""
+    font_size: int = 64
+    color: str = "#ffffff"
+    opacity: float = 1.0
+    rotation: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -572,61 +591,87 @@ def pixelate_region(image: QImage, rect: QRect, block: int = MOSAIC_BLOCK) -> QI
     return result
 
 
-def _caption_font(image: QImage, size: int | None) -> QFont:
-    font = QFont()
-    font.setPixelSize(size or max(12, round(image.height() * CAPTION_RATIO)))
+def default_text_box(image: QImage) -> TextBox:
+    """A centred starter box sized from the image height."""
+    _require_image(image)
+    return TextBox(
+        text="输入文字",
+        center=QPointF(image.width() / 2.0, image.height() / 2.0),
+        font_family=QFont().family(),
+        font_size=max(12, round(image.height() * TEXT_DEFAULT_RATIO)),
+    )
+
+
+def text_font(box: TextBox) -> QFont:
+    """The font for ``box``; pixel sizes keep the preview and bake identical."""
+    font = QFont(box.font_family) if box.font_family else QFont()
+    font.setPixelSize(max(MIN_TEXT_SIZE, min(MAX_TEXT_SIZE, int(box.font_size))))
     font.setWeight(QFont.Weight.DemiBold)
     return font
 
 
-def _fit_caption(font: QFont, text: str, width: int) -> QFont:
-    """Shrink the font until the caption fits across 92% of the image."""
-    limit = width * 0.92
-    while font.pixelSize() > 8 and QFontMetricsF(font).horizontalAdvance(text) > limit:
-        font.setPixelSize(font.pixelSize() - 1)
-    return font
+def text_lines(box: TextBox) -> list[str]:
+    return box.text.split("\n") or [""]
 
 
-def add_caption(
-    image: QImage,
-    text: str,
-    *,
-    size: int | None = None,
-    position: str = "bottom",
-    color: QColor | None = None,
-) -> QImage:
-    """Draw a centred caption with a dark outline so it reads on any photo."""
-    _require_image(image)
-    caption = text.strip()
-    if not caption:
-        return image.copy()
-    if position not in CAPTION_POSITIONS:
-        raise ValueError(f"未知的文字位置：{position}")
+def text_box_size(box: TextBox) -> QSizeF:
+    """The unrotated size of the laid-out text, in image pixels."""
+    metrics = QFontMetricsF(text_font(box))
+    lines = text_lines(box)
+    width = max((metrics.horizontalAdvance(line) for line in lines), default=0.0)
+    height = metrics.height() + (len(lines) - 1) * metrics.lineSpacing()
+    return QSizeF(width, height)
 
-    font = _fit_caption(_caption_font(image, size), caption, image.width())
+
+def _text_path(box: TextBox, font: QFont) -> QPainterPath:
+    """Text centred on the origin, ready for a caller-supplied transform."""
     metrics = QFontMetricsF(font)
-    text_width = metrics.horizontalAdvance(caption)
-    x = max(0.0, (image.width() - text_width) / 2.0)
-
-    if position == "top":
-        baseline = metrics.height()
-    elif position == "center":
-        baseline = (image.height() + metrics.ascent() - metrics.descent()) / 2.0
-    else:
-        baseline = image.height() - metrics.descent() - max(8.0, metrics.height() * 0.35)
-
+    lines = text_lines(box)
+    height = metrics.height() + (len(lines) - 1) * metrics.lineSpacing()
     path = QPainterPath()
-    path.addText(QPointF(x, baseline), font, caption)
+    baseline = -height / 2.0 + metrics.ascent()
+    for line in lines:
+        if line:
+            advance = metrics.horizontalAdvance(line)
+            path.addText(QPointF(-advance / 2.0, baseline), font, line)
+        baseline += metrics.lineSpacing()
+    return path
+
+
+def paint_text_box(painter: QPainter, box: TextBox) -> None:
+    """Ink ``box`` in image coordinates; callers set translate/rotate/scale."""
+    if not box.text.strip():
+        return
+    font = text_font(box)
+    path = _text_path(box, font)
+    color = QColor(box.color)
+    if not color.isValid():
+        color = QColor(255, 255, 255)
 
     outline = QPen(QColor(0, 0, 0, 170))
     outline.setWidthF(max(2.0, font.pixelSize() / 9.0))
     outline.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
 
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+    painter.setOpacity(max(0.0, min(1.0, box.opacity)))
+    painter.strokePath(path, outline)
+    painter.fillPath(path, color)
+    painter.restore()
+
+
+def draw_text_box(image: QImage, box: TextBox) -> QImage:
+    """Bake ``box`` into a copy of ``image``."""
+    _require_image(image)
+    if not box.text.strip():
+        return image.copy()
+
     result = image.copy()
     painter = QPainter(result)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    painter.strokePath(path, outline)
-    painter.fillPath(path, color or QColor(255, 255, 255))
+    painter.translate(box.center)
+    painter.rotate(box.rotation)
+    paint_text_box(painter, box)
     painter.end()
     return result
 

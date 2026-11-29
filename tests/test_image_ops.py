@@ -1,17 +1,18 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import QRect
+from PySide6.QtCore import QPointF, QRect
 from PySide6.QtGui import QColor, QFontDatabase, QImage
 
 from app.core.image_ops import (
-    add_caption,
+    TextBox,
     adjust_brightness_contrast,
     adjust_colors,
     adjust_saturation,
     adjust_vibrance,
     auto_enhance,
     crop_image,
+    draw_text_box,
     encoded_size,
     equalize,
     flip_horizontal,
@@ -25,6 +26,7 @@ from app.core.image_ops import (
     rotate_left,
     rotate_right,
     suggest_adjustment,
+    text_box_size,
     to_grayscale,
 )
 
@@ -439,36 +441,50 @@ def test_pixelate_region_rejects_an_empty_rect() -> None:
         pixelate_region(gradient_photo(16), QRect(0, 0, 0, 0))
 
 
-def test_add_caption_returns_a_same_sized_copy() -> None:
+def test_draw_text_box_returns_a_same_sized_copy() -> None:
     """Runs without a font database, so the QPainter path stays covered."""
     image = QImage(240, 160, QImage.Format.Format_RGB32)
     image.fill(QColor("#ffffff"))
+    box = TextBox("HELLO", QPointF(120.0, 80.0), font_size=32)
 
-    result = add_caption(image, "HELLO", position="bottom")
+    result = draw_text_box(image, box)
 
     assert result.size() == image.size()
     assert result.pixelColor(0, 0) == QColor("#ffffff")
 
 
-def test_add_caption_draws_pixels_across_the_bottom() -> None:
+def test_draw_text_box_draws_pixels_near_the_centre() -> None:
     # The offscreen platform plugin on Windows exposes no font families, so the
     # glyph-level assertion can only run where fonts exist (the Linux CI job).
     if not QFontDatabase.families():
         pytest.skip("no font database in this platform plugin")
     image = QImage(240, 160, QImage.Format.Format_RGB32)
     image.fill(QColor("#ffffff"))
+    box = TextBox("HELLO", QPointF(120.0, 80.0), font_size=32)
 
-    result = add_caption(image, "HELLO", position="bottom")
+    result = draw_text_box(image, box)
 
     white = QColor("#ffffff").rgb()
-    bottom = [result.pixel(x, y) for x in range(240) for y in range(100, 160)]
-    assert any(pixel != white for pixel in bottom)
+    centre = [result.pixel(x, y) for x in range(40, 200) for y in range(40, 120)]
+    assert any(pixel != white for pixel in centre)
+    assert result.pixelColor(0, 0) == QColor("#ffffff")
 
 
-def test_add_caption_without_text_is_a_no_op() -> None:
+def test_draw_text_box_without_text_is_a_no_op() -> None:
     image = gradient_photo(32)
+    box = TextBox("   ", QPointF(16.0, 16.0))
 
-    assert rows(add_caption(image, "   ")) == rows(image)
+    assert rows(draw_text_box(image, box)) == rows(image)
+
+
+def test_text_box_size_grows_with_the_font_size() -> None:
+    if not QFontDatabase.families():
+        pytest.skip("no font database in this platform plugin")
+    small = text_box_size(TextBox("HELLO", QPointF(), font_size=20))
+    large = text_box_size(TextBox("HELLO", QPointF(), font_size=40))
+
+    assert large.width() > small.width()
+    assert large.height() > small.height()
 
 
 def test_quality_for_target_lands_inside_the_budget() -> None:

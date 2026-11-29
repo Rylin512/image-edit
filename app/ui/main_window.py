@@ -32,8 +32,10 @@ from app.core.commands import ImageOperationCommand, apply_exif, apply_image_ope
 from app.core.document import ImageDocument
 from app.core.exif import supports_exif_write
 from app.core.image_ops import (
-    add_caption,
+    TextBox,
     crop_image,
+    default_text_box,
+    draw_text_box,
     flip_horizontal,
     flip_vertical,
     pixelate_region,
@@ -49,7 +51,8 @@ from app.ui.actions import ActionRegistry
 from app.ui.canvas import CanvasView
 from app.ui.exif_dialog import ExifDialog
 from app.ui.icons import make_icon
-from app.ui.image_dialogs import AdjustDialog, CaptionDialog, ExportDialog, ResizeDialog
+from app.ui.image_dialogs import AdjustDialog, ExportDialog, ResizeDialog
+from app.ui.text_tool import TextToolDialog
 from app.ui.theme import enable_dark_title_bar
 from app.utils.files import (
     IMAGE_OPEN_FILTER,
@@ -99,6 +102,7 @@ class MainWindow(QMainWindow):
         self._crop_menu_button: QToolButton | None = None
         self._adjust_dialog: AdjustDialog | None = None
         self._adjust_values: tuple[int, int, int, int] = (0, 0, 0, 0)
+        self._text_dialog: TextToolDialog | None = None
         self._preview_cache: dict[str, object] = {}
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
@@ -167,6 +171,7 @@ class MainWindow(QMainWindow):
     def _load_path_unchecked(self, path: str | Path) -> bool:
         """Load a file after the caller has already handled unsaved changes."""
         self._cancel_adjust_dialog()
+        self._cancel_text_session()
         target = Path(path)
         if not self._document.load(target):
             QMessageBox.warning(self, "打开失败", f"无法打开图片：\n{target}")
@@ -464,11 +469,11 @@ class MainWindow(QMainWindow):
             icon="mosaic",
         )
         registry.create(
-            "image.caption",
-            "加文字(&T)…",
-            slot=self._add_caption,
+            "image.text",
+            "添加文字(&T)…",
+            slot=self._add_text,
             shortcut="T",
-            status_tip="在图片上加一行说明文字或水印",
+            status_tip="在画布上拖动、缩放和旋转文字框",
         )
         registry.create(
             "image.exif",
@@ -586,7 +591,7 @@ class MainWindow(QMainWindow):
         registry.add_separator("image")
         registry.add("image", "image.auto")
         registry.add_separator("image")
-        registry.add("image", "image.mosaic", "image.caption", "image.exif")
+        registry.add("image", "image.mosaic", "image.text", "image.exif")
 
         registry.create_menu("view", "视图(&V)", menubar)
         registry.add("view", "view.zoom_in", "view.zoom_out")
@@ -682,12 +687,18 @@ class MainWindow(QMainWindow):
         self._canvas.openRequested.connect(self.open_image)
         self._canvas.cropAccepted.connect(self._on_crop_accepted)
         self._canvas.cropCancelled.connect(self._on_crop_cancelled)
+        self._canvas.textChanged.connect(self._on_text_moved)
+        self._canvas.textAccepted.connect(self._on_text_accepted)
+        self._canvas.textCancelled.connect(self._on_text_cancelled)
+        self._canvas.textEditRequested.connect(self._focus_text_editor)
 
     # -- signal handlers -------------------------------------------------
     def _on_image_changed(self) -> None:
         # A live adjustment refers to the previous pixels; drop it rather than
-        # keep previewing against a document that moved underneath it.
+        # keep previewing against a document that moved underneath it. The same
+        # goes for a text frame anchored to the old picture.
         self._cancel_adjust_dialog()
+        self._cancel_text_session()
         self._canvas.set_image(self._document.image, reset_view=False)
         self._update_document_labels()
         self._update_action_states()
@@ -813,21 +824,75 @@ class MainWindow(QMainWindow):
             return
         self.statusBar().showMessage("EXIF 已更新，保存图片后写入文件", 5000)
 
-    def _add_caption(self) -> None:
+    def _add_text(self) -> None:
         if self._document.is_empty:
             self.statusBar().showMessage("请先打开一张图片", 3000)
             return
-
-        dialog = CaptionDialog(self)
-        if dialog.exec() != QDialog.DialogCode.Accepted or not dialog.caption:
+        if self._text_dialog is not None:
+            self._text_dialog.focus_text()
             return
-        text, size, position = dialog.caption, dialog.font_size, dialog.position
-        command = self.apply_operation(
-            "加文字",
-            lambda source: add_caption(source, text, size=size, position=position),
+
+        self._cancel_adjust_dialog()
+        box = default_text_box(self._document.image)
+        self._canvas.begin_text(box)
+
+        dialog = TextToolDialog(box, self)
+        dialog.setModal(False)
+        dialog.changed.connect(self._on_text_controls_changed)
+        dialog.accepted.connect(self._apply_text_session)
+        dialog.rejected.connect(self._cancel_text_session)
+        self._text_dialog = dialog
+        dialog.show()
+        dialog.focus_text(select_all=True)
+        self.statusBar().showMessage(
+            "拖动文字框移动，四角缩放，上方圆点旋转；Enter 应用，Esc 取消", 8000
         )
-        if command is not None:
-            self.statusBar().showMessage(f"已加上「{text}」", 4000)
+
+    def _on_text_controls_changed(self, box: TextBox) -> None:
+        self._canvas.set_text_box(box)
+
+    def _on_text_moved(self, box: TextBox) -> None:
+        if self._text_dialog is not None:
+            self._text_dialog.sync_box(box)
+
+    def _focus_text_editor(self) -> None:
+        if self._text_dialog is not None:
+            self._text_dialog.focus_text()
+
+    def _on_text_accepted(self, box: TextBox) -> None:
+        self._finish_text_session(accept=True, box=box)
+
+    def _on_text_cancelled(self) -> None:
+        self._finish_text_session(accept=False)
+
+    def _apply_text_session(self) -> None:
+        self._finish_text_session(accept=True, box=self._canvas.text_box())
+
+    def _cancel_text_session(self) -> None:
+        if self._text_dialog is None and not self._canvas.is_editing_text:
+            return
+        self._finish_text_session(accept=False)
+
+    def _finish_text_session(self, *, accept: bool, box: TextBox | None = None) -> None:
+        dialog = self._text_dialog
+        if dialog is None and not self._canvas.is_editing_text:
+            return
+        self._text_dialog = None
+        if box is None and self._canvas.is_editing_text:
+            box = self._canvas.text_box()
+        self._canvas.end_text()
+        if dialog is not None:
+            dialog.blockSignals(True)
+            dialog.hide()
+            dialog.deleteLater()
+        if not accept or box is None:
+            return
+        text = box.text.strip()
+        if not text:
+            self.statusBar().showMessage("请先输入文字", 3000)
+            return
+        if self.apply_operation("添加文字", lambda source: draw_text_box(source, box)) is not None:
+            self.statusBar().showMessage(f"已加上「{text.splitlines()[0]}」", 5000)
 
     def _export_sized(self) -> None:
         if self._document.is_empty:
@@ -1086,7 +1151,7 @@ class MainWindow(QMainWindow):
             "image.equalize",
             "image.auto",
             "image.mosaic",
-            "image.caption",
+            "image.text",
             "image.exif",
             "view.zoom_in",
             "view.zoom_out",
@@ -1170,6 +1235,7 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self._cancel_adjust_dialog()
+        self._cancel_text_session()
         self._save_window_state()
         super().closeEvent(event)
 

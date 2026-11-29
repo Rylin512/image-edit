@@ -1,7 +1,7 @@
 # image-edit
 
 [![CI](https://github.com/Rylin512/image-edit/actions/workflows/ci.yml/badge.svg)](https://github.com/Rylin512/image-edit/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.4.0-5b8cff)
+![Version](https://img.shields.io/badge/version-0.5.0-5b8cff)
 ![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)
 ![PySide6](https://img.shields.io/badge/PySide6-6.7%2B-41CD52?logo=qt&logoColor=white)
 ![OpenGL](https://img.shields.io/badge/GPU-OpenGL%203.3%2B-5586A4?logo=opengl&logoColor=white)
@@ -34,7 +34,7 @@ image-edit 把「读图 → 编辑 → 保存」做成一个可直接交付的�
 
 这是一个「基础扎实、继续长功能」的图片编辑器：
 
-- **能用的编辑器**：打开 PNG / JPEG / BMP / WebP / GIF / TIFF，旋转、镜像、裁剪、调尺寸、调色、降噪、均衡化，读写 EXIF 元数据，原子保存为 PNG / JPEG / WebP / BMP / TIFF。
+- **能用的编辑器**：打开 PNG / JPEG / BMP / WebP / GIF / TIFF，旋转、镜像、裁剪、调尺寸、调色、降噪、均衡化，读写 EXIF 元数据，拖动/缩放/旋转文字框，原子保存为 PNG / JPEG / WebP / BMP / TIFF。
 - **默认走 GPU**：色彩调整与降噪在离屏 OpenGL 着色器里完成，12 MP 上的中值降噪从 1.6 s 降到 36 ms；没有可用驱动时自动回退到同一套 CPU 实现。
 - **可扩展的骨架**：`core / ui / utils` 分层；图像操作用纯函数表达，撤销、菜单、快捷键、状态栏刷新都由框架代劳；新增操作可以先只写 CPU 版本。
 - **可交付的桌面应用**：`run.bat` 一键建环境并启动；PyInstaller 生成免安装便携版；Inno Setup 生成当前用户安装包；CI 在 Windows 上自动产出 zip 与安装程序。
@@ -54,7 +54,7 @@ image-edit 把「读图 → 编辑 → 保存」做成一个可直接交付的�
 | 均衡化 | 逐通道累计直方图拉伸，低对比照片一键改善 |
 | 一键美化 | 读直方图自动决定亮度 / 对比度 / 自然饱和度，并用一句人话说明调了什么 |
 | 打码遮挡 | 框选一块区域做像素化，把号码、门牌糊掉 |
-| 加文字 | 在图片上加一行说明或水印，自动描边、自动缩放 |
+| 添加文字 | 画布上的文字框可自由拖动、四角缩放、任意旋转；字体、字号、颜色、不透明度实时可调，确认后带描边烘焙进图片 |
 | 按体积导出 | 输入目标大小，二分搜索 JPEG 质量后导出 |
 | 直方图 | 右上角 RGB 分布浮层，随图片实时更新 |
 | 硬件加速 | 默认开启的 OpenGL 视口 + GPU 计算管线；驱动不支持时自动回退软件渲染 |
@@ -84,12 +84,13 @@ flowchart TD
     WIN --> EXIFD["ui/exif_dialog.py<br/>EXIF 查看与编辑"]
     WIN --> ACT["ui/actions.py<br/>ActionRegistry"]
     CANVAS --> CROP["ui/crop.py<br/>CropOverlay"]
+    CANVAS --> TEXTTOOL["ui/text_tool.py<br/>文字框：拖动 · 缩放 · 旋转"]
     CANVAS --> HIST["ui/histogram.py<br/>RGB 直方图浮层"]
     CANVAS -. 视图可选 .-> GLVIEW["QOpenGLWidget 视口<br/>GPU 合成"]
     DIALOGS --> PIPE
     UNDO --> PIPE["core/pipeline.py<br/>ImagePipeline：GPU / CPU 分派"]
     PIPE --> GPU["core/gpu_pipeline.py<br/>离屏 OpenGL · GLSL 着色器"]
-    PIPE --> OPS["core/image_ops.py<br/>纯函数：变换 · 调色 · 一键美化 · 马赛克 · 字幕"]
+    PIPE --> OPS["core/image_ops.py<br/>纯函数：变换 · 调色 · 一键美化 · 马赛克 · 文字框"]
     PIPE --> FILT["core/filters.py<br/>均值 / 高斯 / 中值降噪"]
     GPU -. 驱动不可用 .-> OPS
     GPU -. 驱动不可用 .-> FILT
@@ -99,6 +100,7 @@ flowchart TD
     DOC --> DISK[("磁盘文件<br/>QSaveFile 原子写入")]
     EXIFD --> EXIFM
     CROP --> OPS
+    TEXTTOOL --> OPS
 ```
 
 启动时 `ImagePipeline` 探测离屏 OpenGL 上下文：可用则把色彩调整、灰度、反色、均衡化、三种降噪分派给着色器，画布也换成 OpenGL 视口；不可用则整条链路留在 CPU，行为与原实现完全一致。旋转、镜像、裁剪、缩放始终在 CPU——它们受限于内存拷贝而非算术。
@@ -112,11 +114,12 @@ flowchart TD
 | `CropOverlay` | 覆盖在视口上的裁剪选区：拖动新建、移动、八向缩放、比例锁定、尺寸角标与快捷键提示 |
 | `ImagePipeline` | 按操作分派 GPU / CPU；首次 GPU 失败即整会话回退，并保证该次调用有正确结果 |
 | `GpuPipeline` | 离屏 GL 3.3 上下文、FBO 与着色器缓存；把 `QImage` 上传为纹理、着色后回读 |
-| `image_ops` | 无状态纯函数：旋转、镜像、裁剪、缩放、调色、均衡化、一键美化、马赛克、字幕、按体积编码 |
+| `image_ops` | 无状态纯函数：旋转、镜像、裁剪、缩放、调色、均衡化、一键美化、马赛克、文字框渲染、按体积编码 |
 | `filters` | 基于 Qt 合成模式的均值 / 高斯 / 中值降噪，无 Python 逐像素循环 |
 | `ImageOperationCommand` | 把 `QImage -> QImage` 操作变成可撤销命令，只保留一份「操作前」快照 |
 | `ActionRegistry` | 创建/登记 `QAction`，声明式挂到菜单、子菜单与工具栏 |
-| `AdjustDialog` / `ResizeDialog` / `CaptionDialog` / `ExportDialog` | 参数收集；色彩对话框为**非模态**，拖动滑杆即实时预览 |
+| `AdjustDialog` / `ResizeDialog` / `ExportDialog` | 参数收集；色彩对话框为**非模态**，拖动滑杆即实时预览 |
+| `TextToolDialog` / `TextOverlay` | 文字框属性与画布覆盖层；拖动、缩放、旋转都直接改同一个 `TextBox` |
 | `HistogramView` | 右上角 RGB 分布浮层，按 256 px 采样重算，跳过鼠标事件 |
 | `MainWindow` | 组装以上对象，负责打开/保存/关闭确认、预览编排与窗口状态持久化 |
 
@@ -226,7 +229,7 @@ python -m app
 | 色彩调整 | `Ctrl+L` |
 | 一键美化 | `Ctrl+M` |
 | 打码遮挡 | `M` |
-| 加文字 | `T` |
+| 添加文字 | `T` |
 | EXIF 信息 | `Ctrl+Shift+E` |
 | 灰度 / 反色 | `Ctrl+G` / `Ctrl+I` |
 | 均衡化 | `Ctrl+E` |
@@ -244,7 +247,7 @@ python -m app
 - **调色**：灰度（`Ctrl+G`）与反色（`Ctrl+I`）直接应用；色彩调整（`Ctrl+L`）提供亮度、对比度、饱和度、自然饱和度四条 -100..100 滑杆，四项都为 0 时视为未修改。
 - **一键美化**：`图像 → 一键美化`（`Ctrl+M`）先统计亮度直方图的均值与标准差，再决定滑杆落点并应用一次；状态栏用「整体偏暗，已提亮」这类句子说明判断，照片本来就不错时会直接提示不需要调整。
 - **打码遮挡**：`图像 → 打码遮挡`（`M`）复用裁剪选区。框选后按 `Enter`，选区内按 12像素分块降采样再以最近邻放大，号码与门牌不可辨识，而整体色调保持一致。
-- **加文字**：`图像 → 加文字`（`T`）输入文字，选择字号（默认按图片高度自动）与位置（底部 / 居中 / 顶部）。文字会自动加一圈深色描边，过宽时自动缩小字号。
+- **添加文字**：`图像 → 添加文字`（`T`）在画布上生成文字框：拖动框内移动、拖四角缩放字号、拖上方圆点旋转（按住 `Shift` 按 15° 吸附）；对话框可改文字（支持多行）、字体、字号、颜色与不透明度，画布实时更新。点击画布后按 `Enter` 烘焙进图片，`Esc` 取消；文字自动带一圈深色描边。
 - **按体积导出**：`文件 → 导出为指定大小` 输入目标大小与单位，程序在 25..95 之间二分搜索 JPEG 质量，约 7 次试编码就能命中；压不到时会提示先缩小尺寸。
   - **实时预览**：拖动滑杆时画布立刻跟着变化，取消即恢复原图，确定后作为一步进入撤销栈；
   - 对话框是**非模态**的：预览期间仍可自由缩放、拖动画面，方便在高倍率下判断饱和度和噪点；
@@ -278,7 +281,7 @@ image-edit/
 │   │   ├── filters.py       # 降噪：均值 / 高斯 / 中值（Qt 合成，无 Python 逐像素循环）
 │   │   ├── gpu_pipeline.py  # 离屏 OpenGL 着色器实现同一批操作
 │   │   ├── pipeline.py      # GPU / CPU 调度与自动回退
-│   │   └── image_ops.py     # 纯函数：变换 / 调色 / 均衡化 / 一键美化 / 马赛克 / 字幕 / 按体积编码
+│   │   └── image_ops.py     # 纯函数：变换 / 调色 / 均衡化 / 一键美化 / 马赛克 / 文字框 / 按体积编码
 │   ├── ui/
 │   │   ├── main_window.py   # 菜单、工具栏、状态栏、文件读写、窗口状态
 │   │   ├── canvas.py        # QGraphicsView 画布：缩放、平移、动画、坐标、裁剪模式
@@ -286,6 +289,7 @@ image-edit/
 │   │   ├── histogram.py     # 右上角 RGB 直方图浮层（QPainter 自绘）
 │   │   ├── gpu.py           # 可选的 OpenGL 视口检测与创建（失败即回退）
 │   │   ├── image_dialogs.py # 调整尺寸、色彩调整对话框（后者带实时预览）
+│   │   ├── text_tool.py     # 文字框覆盖层与属性对话框：拖动 / 缩放 / 旋转 / 样式
 │   │   ├── exif_dialog.py   # EXIF 信息：拍摄参数只读，常用字段可编辑
 │   │   ├── actions.py       # ActionRegistry：声明式动作与菜单注册
 │   │   ├── icons.py         # QPainter 绘制的多倍率线性图标
@@ -295,7 +299,7 @@ image-edit/
 │   │   ├── logging.py       # 1 MB × 3 滚动日志
 │   │   └── paths.py         # 应用数据目录、PyInstaller 资源路径
 │   └── resources/           # icon.png / icon.ico
-├── tests/                   # 171 个测试：文档、命令、图像操作、降噪、管线、EXIF、裁剪、画布、主窗口、启动
+├── tests/                   # 183 个测试：文档、命令、图像操作、降噪、管线、EXIF、文字框、裁剪、画布、主窗口、启动
 ├── scripts/
 │   ├── launch.py            # run.bat 的引导：虚拟环境、依赖哈希、启动
 │   └── make_icon.py         # 生成 PNG 与多尺寸 ICO
@@ -383,7 +387,7 @@ class GpuPipeline:
 
 ### 添加画布工具
 
-`CanvasView` 已经隔离好缩放、平移与坐标映射，`ui/crop.py` 是一个完整示例：
+`CanvasView` 已经隔离好缩放、平移与坐标映射，`ui/crop.py` 与 `ui/text_tool.py` 是两个完整示例（选区框与可拖动/缩放/旋转的文字框）：
 
 - 工具可以是视口子控件（如 `CropOverlay`）或 `QGraphicsItem`；子控件能直接使用普通 `QWidget` 按钮与光标；
 - 用 `view_to_image()`、`image_to_view()`、`image_rect()` 在视口与图像坐标之间转换；
@@ -529,6 +533,7 @@ exe 未签名。可点击「更多信息 → 仍要运行」，或自行构建�
 - 撤销栈最多 20 步，每步保存一张完整快照；超大图片连续编辑时内存随步数增长。
 - 图片加载是同步的，超大文件会短暂阻塞界面。
 - 「导出为指定大小」固定输出 JPEG；最低质量仍超过目标体积时会提示先缩小尺寸。
+- 文字框在确认后会烘焙进图片：撤销会移除整段文字，之后不能只调整其中某几个属性；需要改样式时请撤销后重新添加。
 - 只有 Windows 有打包脚本与 CI 产物；Linux/macOS 以源码运行为主。
 - GPU 管线只覆盖计算密集的操作；旋转、镜像、裁剪、缩放仍在 CPU，因此这几步在大图上仍受内存带宽限制。
 - OpenGL 上下文不可用（远程桌面、虚拟机、旧驱动、无头环境）时自动回退软件渲染，此时 12 MP 上的降噪与调色会明显变慢。

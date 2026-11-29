@@ -290,7 +290,7 @@ NEW_ACTIONS = (
     "image.equalize",
     "image.auto",
     "image.mosaic",
-    "image.caption",
+    "image.text",
     "image.exif",
     "file.export_size",
     "view.histogram",
@@ -650,6 +650,58 @@ def test_exif_dialog_result_becomes_an_undo_step(
 
     window.undo_stack.undo()
     assert window.document.exif is None
+
+
+def test_add_text_opens_a_live_canvas_session(window: MainWindow, sample_image_path: Path) -> None:
+    assert window.load_path(sample_image_path)
+
+    window._add_text()
+
+    assert window._text_dialog is not None
+    assert window._canvas.is_editing_text
+    box = window._canvas.text_box()
+    assert box is not None
+    assert box.text.strip()
+
+    window._text_dialog.reject()
+
+    assert window._text_dialog is None
+    assert not window._canvas.is_editing_text
+    assert window.undo_stack.count() == 0
+
+
+def test_accepting_the_text_dialog_bakes_one_undoable_step(
+    window: MainWindow, sample_image_path: Path
+) -> None:
+    assert window.load_path(sample_image_path)
+    window._add_text()
+    dialog = window._text_dialog
+    assert dialog is not None
+
+    dialog._text.setPlainText("HELLO")
+    dialog.accept()
+
+    assert window._text_dialog is None
+    assert not window._canvas.is_editing_text
+    assert window.undo_stack.count() == 1
+    assert window.undo_stack.undoText() == "添加文字"
+    assert window.document.is_modified
+
+    window.undo_stack.undo()
+    assert window.undo_stack.count() == 0
+
+
+def test_open_text_session_is_cancelled_by_an_image_change(
+    window: MainWindow, sample_image_path: Path
+) -> None:
+    assert window.load_path(sample_image_path)
+    window._add_text()
+
+    window.actions.action("image.rotate_right").trigger()
+
+    assert window._text_dialog is None
+    assert not window._canvas.is_editing_text
+    assert window.undo_stack.undoText() == "向右旋转 90°"
 
 
 def test_one_click_enhance_is_a_single_undoable_step(
