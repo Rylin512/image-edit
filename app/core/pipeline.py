@@ -15,6 +15,7 @@ from PySide6.QtGui import QImage
 
 from app.core import filters, image_ops
 from app.core.gpu_pipeline import GpuPipeline
+from app.core.image_ops import MOSAIC_BLOCK
 
 logger = logging.getLogger(__name__)
 
@@ -93,3 +94,13 @@ class ImagePipeline:
 
     def median_blur(self, image: QImage) -> QImage:
         return self._call(GpuPipeline.median_blur, filters.median_blur, image)
+
+    # -- compositing -----------------------------------------------------
+    def pixelate_region(self, image: QImage, rect, block: int = MOSAIC_BLOCK) -> QImage:
+        return self._call(
+            GpuPipeline.pixelate_region,
+            image_ops.pixelate_region,
+            image,
+            rect,
+            block,
+        )

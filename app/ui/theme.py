@@ -240,6 +240,11 @@ QPushButton#crop_apply:hover {
 QPushButton#crop_apply:pressed {
     background-color: #3560bf;
 }
+QPushButton#crop_apply:disabled {
+    background-color: #2a3140;
+    border-color: #3a4354;
+    color: #6b7385;
+}
 QPushButton#crop_cancel {
     background-color: rgba(18, 22, 30, 215);
     border: 1px solid #3a4354;

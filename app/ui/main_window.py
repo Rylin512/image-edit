@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QRect, QSettings, QSize, Qt, QTimer
+from PySide6.QtCore import QByteArray, QRect, QRectF, QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import (
     QCloseEvent,
     QDragEnterEvent,
@@ -35,7 +35,6 @@ from app.core.image_ops import (
     crop_image,
     flip_horizontal,
     flip_vertical,
-    pixelate_region,
     quality_for_target,
     resize_image,
     rotate_180,
@@ -727,15 +726,29 @@ class MainWindow(QMainWindow):
         self._start_selection("crop", aspect_ratio, "拖动裁剪框，按 Enter 应用，Esc 取消")
 
     def _begin_mosaic(self) -> None:
-        self._start_selection("mosaic", None, "框选要遮住的区域，按 Enter 打码，Esc 取消")
+        self._start_selection(
+            "mosaic",
+            None,
+            "在图片上拖动框选要遮住的区域，按 Enter 打码，Esc 取消",
+            initial=QRectF(),
+            accept_label="应用打码",
+        )
 
-    def _start_selection(self, purpose: str, aspect_ratio: float | None, message: str) -> None:
+    def _start_selection(
+        self,
+        purpose: str,
+        aspect_ratio: float | None,
+        message: str,
+        *,
+        initial: QRectF | None = None,
+        accept_label: str | None = None,
+    ) -> None:
         """Reuse the crop overlay for any tool that only needs a rectangle."""
         if self._document.is_empty:
             self.statusBar().showMessage("请先打开一张图片", 3000)
             return
         self._crop_purpose = purpose
-        self._canvas.begin_crop(aspect_ratio)
+        self._canvas.begin_crop(aspect_ratio, initial=initial, accept_label=accept_label)
         self.statusBar().showMessage(message, 6000)
 
     def _on_crop_accepted(self, rect: QRect) -> None:
@@ -763,7 +776,9 @@ class MainWindow(QMainWindow):
         if target.isEmpty():
             self.statusBar().showMessage("打码区域无效", 3000)
             return
-        command = self.apply_operation("打码", lambda source: pixelate_region(source, target))
+        command = self.apply_operation(
+            "打码", lambda source: self._pipeline.pixelate_region(source, target)
+        )
         if command is not None:
             self.statusBar().showMessage(
                 f"已遮住 {target.width()} × {target.height()} 的区域",

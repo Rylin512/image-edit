@@ -423,6 +423,38 @@ def test_auto_enhance_makes_a_dark_photo_lighter() -> None:
     assert brighter.lightness() > dark.pixelColor(0, 0).lightness()
 
 
+def test_auto_enhance_brightens_gently_instead_of_washing_out() -> None:
+    dark = flat_colour_image("#404040")
+
+    brighter = auto_enhance(dark).pixelColor(0, 0)
+
+    # Bright enough to help, far from the blown-out result of the first version.
+    assert dark.pixelColor(0, 0).lightness() < brighter.lightness() <= 135
+
+
+def test_auto_enhance_never_brightens_an_already_bright_photo() -> None:
+    bright = flat_colour_image("#e0e0e0")
+
+    result = auto_enhance(bright).pixelColor(0, 0)
+
+    assert result.lightness() < bright.pixelColor(0, 0).lightness()
+
+
+def test_auto_enhance_does_not_add_clipping_to_highlights() -> None:
+    image = QImage(100, 100, QImage.Format.Format_RGB32)
+    image.fill(QColor(95, 95, 95))
+    for y in range(2):
+        for x in range(100):
+            image.setPixelColor(x, y, QColor(255, 255, 255))
+
+    result = auto_enhance(image)
+
+    white = sum(
+        1 for y in range(100) for x in range(100) if result.pixelColor(x, y).lightness() == 255
+    )
+    assert white / 10000 <= 0.025
+
+
 def test_pixelate_region_collapses_detail_only_inside_the_rect() -> None:
     image = gradient_photo(64)
     before = len({image.pixel(x, y) for x in range(16) for y in range(16)})
