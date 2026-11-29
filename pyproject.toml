@@ -48,6 +48,7 @@ app = ["resources/*.png", "resources/*.ico"]
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+timeout = 120
 
 [tool.black]
 line-length = 100

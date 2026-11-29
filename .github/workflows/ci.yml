@@ -51,7 +51,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
       - name: Pytest
-        run: pytest -q
+        run: pytest -q --durations=25
 
   build:
     runs-on: ubuntu-latest
