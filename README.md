@@ -1,7 +1,7 @@
 # image-edit
 
 [![CI](https://github.com/Rylin512/image-edit/actions/workflows/ci.yml/badge.svg)](https://github.com/Rylin512/image-edit/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.2.0-5b8cff)
+![Version](https://img.shields.io/badge/version-0.3.0-5b8cff)
 ![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)
 ![PySide6](https://img.shields.io/badge/PySide6-6.7%2B-41CD52?logo=qt&logoColor=white)
 ![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?logo=windows&logoColor=white)
