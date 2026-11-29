@@ -5,12 +5,17 @@ from PySide6.QtCore import QRect
 from PySide6.QtGui import QColor, QImage
 
 from app.core.image_ops import (
+    adjust_brightness_contrast,
     crop_image,
     flip_horizontal,
     flip_vertical,
+    histogram,
+    invert_colors,
+    resize_image,
     rotate_180,
     rotate_left,
     rotate_right,
+    to_grayscale,
 )
 
 
@@ -100,3 +105,90 @@ def test_crop_rejects_an_empty_or_null_image() -> None:
         crop_image(image, QRect(20, 20, 5, 5))
     with pytest.raises(ValueError):
         crop_image(QImage(), QRect(0, 0, 1, 1))
+
+
+def make_alpha_image() -> QImage:
+    """A 2x2 half-transparent image, for checking alpha preservation."""
+    image = QImage(2, 2, QImage.Format.Format_ARGB32)
+    image.fill(QColor(200, 100, 50, 128))
+    return image
+
+
+def test_resize_scales_to_the_requested_size() -> None:
+    result = resize_image(make_marked_image(), 6, 4)
+
+    assert (result.width(), result.height()) == (6, 4)
+
+
+def test_resize_same_size_returns_an_equal_copy() -> None:
+    original = make_marked_image()
+    result = resize_image(original, 3, 2)
+
+    assert result is not original
+    assert rows(result) == rows(original)
+
+
+def test_resize_rejects_non_positive_sizes() -> None:
+    with pytest.raises(ValueError):
+        resize_image(make_marked_image(), 0, 2)
+
+
+def test_grayscale_equalises_channels_and_keeps_alpha() -> None:
+    color = to_grayscale(make_alpha_image()).pixelColor(0, 0)
+
+    assert color.red() == color.green() == color.blue()
+    assert color.alpha() == 128
+
+
+def test_invert_flips_colours_and_keeps_alpha() -> None:
+    color = invert_colors(make_alpha_image()).pixelColor(0, 0)
+
+    assert color.getRgb() == (55, 155, 205, 128)
+
+
+def test_brightness_moves_colours_towards_white_or_black() -> None:
+    lighter = adjust_brightness_contrast(make_alpha_image(), 100, 0).pixelColor(0, 0)
+    darker = adjust_brightness_contrast(make_alpha_image(), -100, 0).pixelColor(0, 0)
+
+    assert lighter.getRgb() == (255, 255, 255, 128)
+    assert darker.getRgb() == (0, 0, 0, 128)
+
+
+def test_contrast_pushes_colours_away_from_mid_grey() -> None:
+    image = QImage(2, 1, QImage.Format.Format_RGB32)
+    image.setPixelColor(0, 0, QColor(180, 60, 128))
+    image.setPixelColor(1, 0, QColor(128, 128, 128))
+
+    result = adjust_brightness_contrast(image, 0, 50)
+
+    assert result.pixelColor(0, 0).getRgb()[:3] == (206, 26, 128)
+    assert result.pixelColor(1, 0).getRgb()[:3] == (128, 128, 128)
+
+
+def test_zero_adjustment_returns_an_equal_copy() -> None:
+    original = make_alpha_image()
+    result = adjust_brightness_contrast(original, 0, 0)
+
+    assert result is not original
+    assert result.pixelColor(0, 0).getRgb() == original.pixelColor(0, 0).getRgb()
+
+
+def test_histogram_counts_every_channel() -> None:
+    image = QImage(2, 1, QImage.Format.Format_RGB32)
+    image.setPixelColor(0, 0, QColor(255, 0, 0))
+    image.setPixelColor(1, 0, QColor(0, 128, 255))
+
+    red, green, blue = histogram(image)
+
+    assert red[255] == 1 and red[0] == 1
+    assert green[0] == 1 and green[128] == 1
+    assert blue[255] == 1 and blue[0] == 1
+
+
+def test_histogram_samples_large_images() -> None:
+    image = QImage(1000, 10, QImage.Format.Format_RGB32)
+    image.fill(QColor("#336699"))
+
+    red, green, blue = histogram(image, sample_size=100)
+
+    assert sum(red) == sum(green) == sum(blue) == 100

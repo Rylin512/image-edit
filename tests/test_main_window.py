@@ -275,3 +275,73 @@ def test_save_as_warns_before_dropping_alpha(
     assert questions
     assert not target.exists()
     assert window.document.path == source
+
+
+NEW_ACTIONS = (
+    "image.resize",
+    "image.adjust",
+    "image.grayscale",
+    "image.invert",
+    "view.histogram",
+)
+
+
+def test_new_actions_follow_the_image_state(window: MainWindow, sample_image_path: Path) -> None:
+    for key in NEW_ACTIONS:
+        assert not window.actions.action(key).isEnabled()
+
+    assert window.load_path(sample_image_path)
+
+    for key in NEW_ACTIONS:
+        assert window.actions.action(key).isEnabled()
+
+
+def test_grayscale_and_invert_are_undoable(window: MainWindow, sample_image_path: Path) -> None:
+    assert window.load_path(sample_image_path)
+    before = window.document.image.pixelColor(0, 0)
+
+    window.actions.action("image.grayscale").trigger()
+
+    gray = window.document.image.pixelColor(0, 0)
+    assert gray.red() == gray.green() == gray.blue()
+    assert window.document.is_modified
+
+    window.undo_stack.undo()
+    assert window.document.image.pixelColor(0, 0).getRgb() == before.getRgb()
+
+    window.actions.action("image.invert").trigger()
+    inverted = window.document.image.pixelColor(0, 0)
+    assert (inverted.red(), inverted.green(), inverted.blue()) == (31, 206, 206)
+
+
+def test_histogram_toggle_shows_the_overlay_in_the_top_right(
+    window: MainWindow, sample_image_path: Path, qapp
+) -> None:
+    assert window.load_path(sample_image_path)
+    window.resize(900, 700)
+    window.show()
+    qapp.processEvents()
+    action = window.actions.action("view.histogram")
+
+    action.trigger()
+
+    overlay = window.canvas.histogram
+    assert action.isChecked()
+    assert overlay.isVisible()
+    assert overlay.geometry().top() == 14
+    assert overlay.geometry().right() < window.canvas.width()
+
+    action.trigger()
+
+    assert not action.isChecked()
+    assert not overlay.isVisible()
+
+
+def test_histogram_can_be_pre_enabled_from_settings(settings, qapp) -> None:
+    settings.setValue("view/histogram", True)
+    window = MainWindow(settings=settings)
+    try:
+        assert window.actions.action("view.histogram").isChecked()
+    finally:
+        window.document.set_modified(False)
+        window.close()

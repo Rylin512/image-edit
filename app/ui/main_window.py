@@ -17,6 +17,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QFileDialog,
     QLabel,
     QMainWindow,
@@ -30,16 +31,21 @@ from app import __version__
 from app.core.commands import ImageOperationCommand, apply_image_operation
 from app.core.document import ImageDocument
 from app.core.image_ops import (
+    adjust_brightness_contrast,
     crop_image,
     flip_horizontal,
     flip_vertical,
+    invert_colors,
+    resize_image,
     rotate_180,
     rotate_left,
     rotate_right,
+    to_grayscale,
 )
 from app.ui.actions import ActionRegistry
 from app.ui.canvas import CanvasView
 from app.ui.icons import make_icon
+from app.ui.image_dialogs import AdjustDialog, ResizeDialog
 from app.ui.theme import enable_dark_title_bar
 from app.utils.files import (
     IMAGE_OPEN_FILTER,
@@ -353,6 +359,35 @@ class MainWindow(QMainWindow):
             )
 
         registry.create(
+            "image.resize",
+            "调整尺寸(&R)…",
+            slot=self._resize_image,
+            shortcut="Ctrl+R",
+            status_tip="按像素调整图像尺寸",
+        )
+        registry.create(
+            "image.adjust",
+            "亮度/对比度(&B)…",
+            slot=self._adjust_colors,
+            shortcut="Ctrl+L",
+            status_tip="调整图像亮度与对比度",
+        )
+        registry.create(
+            "image.grayscale",
+            "灰度(&G)",
+            slot=lambda: self._apply_transform("灰度", to_grayscale),
+            shortcut="Ctrl+G",
+            status_tip="把图像转换为灰度",
+        )
+        registry.create(
+            "image.invert",
+            "反色(&I)",
+            slot=lambda: self._apply_transform("反色", invert_colors),
+            shortcut="Ctrl+I",
+            status_tip="反转图像颜色",
+        )
+
+        registry.create(
             "view.zoom_in",
             "放大",
             slot=self._zoom_in,
@@ -387,6 +422,16 @@ class MainWindow(QMainWindow):
             icon_text="适应",
             icon="fit",
         )
+        histogram = registry.create(
+            "view.histogram",
+            "直方图(&H)",
+            shortcut="Ctrl+H",
+            status_tip="在右上角显示 RGB 直方图",
+            checkable=True,
+        )
+        # "toggled" so a restored or programmatic setChecked() also updates the
+        # overlay; "triggered" would only fire on real user clicks.
+        histogram.toggled.connect(self._toggle_histogram)
         registry.create(
             "help.about",
             "关于 Image Edit",
@@ -418,10 +463,17 @@ class MainWindow(QMainWindow):
         registry.add_separator("image.crop")
         registry.add("image.crop", *(key for key, _, _ in CROP_RATIOS))
 
+        registry.add_separator("image")
+        registry.add("image", "image.resize", "image.adjust")
+        registry.add_separator("image")
+        registry.add("image", "image.grayscale", "image.invert")
+
         registry.create_menu("view", "视图(&V)", menubar)
         registry.add("view", "view.zoom_in", "view.zoom_out")
         registry.add_separator("view")
         registry.add("view", "view.actual_size", "view.fit")
+        registry.add_separator("view")
+        registry.add("view", "view.histogram")
 
         registry.create_menu("help", "帮助(&H)", menubar)
         registry.add("help", "help.about")
@@ -574,6 +626,56 @@ class MainWindow(QMainWindow):
     def _on_crop_cancelled(self) -> None:
         self.statusBar().showMessage("已取消裁剪", 2500)
 
+    def _resize_image(self) -> None:
+        if self._document.is_empty:
+            self.statusBar().showMessage("请先打开一张图片", 3000)
+            return
+
+        current = self._document.image.size()
+        dialog = ResizeDialog(current, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        target = dialog.target_size
+        if target == current:
+            self.statusBar().showMessage("尺寸未变化", 3000)
+            return
+
+        command = self.apply_operation(
+            f"调整尺寸 {target.width()}×{target.height()}",
+            lambda source: resize_image(source, target.width(), target.height()),
+        )
+        if command is not None:
+            # A larger canvas no longer fits the old camera, so re-fit once.
+            self._canvas.fit_to_window()
+            self.statusBar().showMessage(
+                f"已调整为 {target.width()} × {target.height()}",
+                4000,
+            )
+
+    def _adjust_colors(self) -> None:
+        if self._document.is_empty:
+            self.statusBar().showMessage("请先打开一张图片", 3000)
+            return
+
+        dialog = AdjustDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        brightness, contrast = dialog.brightness, dialog.contrast
+        if brightness == 0 and contrast == 0:
+            self.statusBar().showMessage("未做任何调整", 3000)
+            return
+        self._apply_transform(
+            "亮度/对比度",
+            lambda source: adjust_brightness_contrast(source, brightness, contrast),
+        )
+
+    def _toggle_histogram(self, checked: bool) -> None:
+        self._canvas.set_histogram_visible(checked)
+        if checked and not self._document.is_empty:
+            self._canvas.update_histogram(self._document.image)
+
     def _show_about(self) -> None:
         QMessageBox.about(
             self,
@@ -609,10 +711,15 @@ class MainWindow(QMainWindow):
             "image.flip_vertical",
             "image.crop.free",
             *[key for key, _, _ in CROP_RATIOS],
+            "image.resize",
+            "image.adjust",
+            "image.grayscale",
+            "image.invert",
             "view.zoom_in",
             "view.zoom_out",
             "view.actual_size",
             "view.fit",
+            "view.histogram",
         ):
             self._actions.action(key).setEnabled(has_image)
         if self._crop_menu_button is not None:
@@ -627,9 +734,16 @@ class MainWindow(QMainWindow):
         if isinstance(state, QByteArray) and not state.isEmpty():
             self.restoreState(state)
 
+        if self._settings.value("view/histogram", False, type=bool):
+            self._actions.action("view.histogram").setChecked(True)
+
     def _save_window_state(self) -> None:
         self._settings.setValue("window/geometry", self.saveGeometry())
         self._settings.setValue("window/state", self.saveState())
+        self._settings.setValue(
+            "view/histogram",
+            self._actions.action("view.histogram").isChecked(),
+        )
         self._settings.sync()
 
     def _last_directory(self) -> Path:

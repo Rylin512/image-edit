@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.ui.crop import CropOverlay
+from app.ui.histogram import HistogramView
 
 
 class CanvasView(QGraphicsView):
@@ -138,6 +139,9 @@ class CanvasView(QGraphicsView):
         self._crop_overlay = CropOverlay(self.viewport(), self)
         self._crop_overlay.accepted.connect(self._on_crop_accepted)
         self._crop_overlay.cancelled.connect(self._on_crop_cancelled)
+
+        self._histogram_enabled = False
+        self._histogram = HistogramView(self)
 
     @property
     def zoom_factor(self) -> float:
@@ -247,6 +251,9 @@ class CanvasView(QGraphicsView):
         else:
             self._apply_camera(self._zoom, self._center)
 
+        if self._histogram_enabled:
+            self._histogram.set_image(image)
+        self._sync_histogram()
         self._update_open_button()
         self._update_cursor()
         self.viewport().update()
@@ -273,7 +280,37 @@ class CanvasView(QGraphicsView):
         self._update_open_button()
         self._update_cursor()
         self.viewport().update()
+        self._histogram.set_image(None)
+        self._sync_histogram()
         self.zoomChanged.emit(0.0)
+
+    # -- histogram overlay -----------------------------------------------
+    @property
+    def histogram(self) -> HistogramView:
+        return self._histogram
+
+    def set_histogram_visible(self, visible: bool) -> None:
+        """Show or hide the overlay; the panel is only shown with an image."""
+        self._histogram_enabled = visible
+        self._sync_histogram()
+
+    def update_histogram(self, image: QImage) -> None:
+        self._histogram.set_image(None if image.isNull() else image)
+        self._sync_histogram()
+
+    def _sync_histogram(self) -> None:
+        visible = self._histogram_enabled and self.has_image
+        if visible:
+            if not self._histogram.isVisible():
+                self._position_histogram()
+                self._histogram.show()
+            self._histogram.raise_()
+        elif self._histogram.isVisible():
+            self._histogram.hide()
+
+    def _position_histogram(self) -> None:
+        margin = 14
+        self._histogram.move(max(0, self.width() - self._histogram.width() - margin), margin)
 
     def animate_image_in(self) -> None:
         """Fade the current image in; used when a file is opened."""
@@ -547,6 +584,7 @@ class CanvasView(QGraphicsView):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        self._position_histogram()
         if self.has_image:
             if self._fit_mode:
                 # Resize must not fight the user with a new animation per event.
