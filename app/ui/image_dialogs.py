@@ -9,17 +9,21 @@ from __future__ import annotations
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QSlider,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
+
+from app.core.image_ops import CAPTION_POSITIONS
 
 # Keeps a typo from asking Qt to allocate a multi-gigabyte image buffer.
 MAX_DIMENSION = 20000
@@ -178,3 +182,100 @@ class AdjustDialog(QDialog):
     def _reset(self) -> None:
         for slider in (self._brightness, self._contrast, self._saturation, self._vibrance):
             slider.setValue(0)
+
+
+_HINT_STYLE = "color: #96a0b3; font-size: 11px;"
+
+
+def _hint(text: str, parent: QWidget) -> QLabel:
+    label = QLabel(text, parent)
+    label.setWordWrap(True)
+    label.setStyleSheet(_HINT_STYLE)
+    return label
+
+
+class CaptionDialog(QDialog):
+    """Ask for a caption, how big it should be and where it sits."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("加文字")
+        self.setMinimumWidth(DIALOG_WIDTH)
+
+        self._text = QLineEdit(self)
+        self._text.setPlaceholderText("输入想写在图片上的文字")
+        self._text.setMaxLength(120)
+
+        self._size = QSpinBox(self)
+        self._size.setRange(0, 400)
+        self._size.setSpecialValueText("自动")
+        self._size.setValue(0)
+        self._size.setSuffix(" px")
+        self._size.setAlignment(Qt.AlignmentFlag.AlignRight)
+
+        self._position = QComboBox(self)
+        for label, value in (("底部", "bottom"), ("居中", "center"), ("顶部", "top")):
+            self._position.addItem(label, value)
+
+        form = QFormLayout()
+        form.addRow("文字", self._text)
+        form.addRow("字号", self._size)
+        form.addRow("位置", self._position)
+        form.addRow("", _hint("会自动加一圈深色描边，白字压在亮背景上也看得清", self))
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(_buttons(self))
+        self._text.setFocus()
+
+    @property
+    def caption(self) -> str:
+        return self._text.text().strip()
+
+    @property
+    def font_size(self) -> int | None:
+        """``None`` lets :func:`add_caption` scale the text from the image height."""
+        return self._size.value() or None
+
+    @property
+    def position(self) -> str:
+        data = self._position.currentData()
+        return data if isinstance(data, str) and data in CAPTION_POSITIONS else "bottom"
+
+
+class ExportDialog(QDialog):
+    """Ask for the file size the user actually needs to hit."""
+
+    UNITS: tuple[tuple[str, int], ...] = (("KB", 1024), ("MB", 1024 * 1024))
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("导出为指定大小")
+        self.setMinimumWidth(DIALOG_WIDTH)
+
+        self._amount = QSpinBox(self)
+        self._amount.setRange(1, 20000)
+        self._amount.setValue(2)
+        self._amount.setAlignment(Qt.AlignmentFlag.AlignRight)
+
+        self._unit = QComboBox(self)
+        for label, factor in self.UNITS:
+            self._unit.addItem(label, factor)
+        self._unit.setCurrentIndex(1)
+
+        row = QHBoxLayout()
+        row.addWidget(self._amount, 1)
+        row.addWidget(self._unit)
+
+        form = QFormLayout()
+        form.addRow("目标大小", row)
+        form.addRow("", _hint("固定导出为 JPEG；压不到这个大小时会提示先缩小尺寸", self))
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(_buttons(self))
+
+    @property
+    def target_bytes(self) -> int:
+        factor = self._unit.currentData()
+        return self._amount.value() * int(factor or 1024)

@@ -31,19 +31,23 @@ from app import __version__
 from app.core.commands import ImageOperationCommand, apply_image_operation
 from app.core.document import ImageDocument
 from app.core.image_ops import (
+    add_caption,
     crop_image,
     flip_horizontal,
     flip_vertical,
+    pixelate_region,
+    quality_for_target,
     resize_image,
     rotate_180,
     rotate_left,
     rotate_right,
+    suggest_adjustment,
 )
 from app.core.pipeline import ImagePipeline
 from app.ui.actions import ActionRegistry
 from app.ui.canvas import CanvasView
 from app.ui.icons import make_icon
-from app.ui.image_dialogs import AdjustDialog, ResizeDialog
+from app.ui.image_dialogs import AdjustDialog, CaptionDialog, ExportDialog, ResizeDialog
 from app.ui.theme import enable_dark_title_bar
 from app.utils.files import (
     IMAGE_OPEN_FILTER,
@@ -66,6 +70,9 @@ CROP_RATIOS: tuple[tuple[str, str, float], ...] = (
     ("image.crop.9_16", "9:16 竖屏", 9.0 / 16.0),
 )
 
+# File dialog filter for the size-targeted export.
+JPEG_EXPORT_FILTER = "JPEG 图片 (*.jpg *.jpeg)"
+
 # Live previews render on a copy no larger than these limits and are painted
 # back at document size through the pixmap's device pixel ratio.
 PREVIEW_COARSE = 900
@@ -86,6 +93,7 @@ class MainWindow(QMainWindow):
         self._undo_stack.setUndoLimit(self.UNDO_LIMIT)
         self._actions = ActionRegistry(self)
         self._titlebar_themed = False
+        self._crop_purpose = "crop"
         self._crop_menu_button: QToolButton | None = None
         self._adjust_dialog: AdjustDialog | None = None
         self._adjust_values: tuple[int, int, int, int] = (0, 0, 0, 0)
@@ -170,7 +178,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"已打开 {target.name}", 5000)
         return True
 
-    def save_to(self, path: str | Path) -> bool:
+    def save_to(self, path: str | Path, *, quality: int | None = None) -> bool:
         """Save to an explicit path, reporting failures to the user."""
         if self._document.is_empty:
             return False
@@ -183,7 +191,7 @@ class MainWindow(QMainWindow):
                 f"不支持的文件格式：\n{target}\n\n请使用 PNG、JPEG、WebP、BMP 或 TIFF。",
             )
             return False
-        if not self._document.save(target):
+        if not self._document.save(target, quality=quality):
             QMessageBox.warning(self, "保存失败", f"无法写入文件：\n{target}")
             return False
 
@@ -432,6 +440,37 @@ class MainWindow(QMainWindow):
             shortcut="Ctrl+E",
             status_tip="拉伸直方图以增强对比",
         )
+        registry.create(
+            "image.auto",
+            "一键美化(&M)",
+            slot=self._auto_enhance,
+            shortcut="Ctrl+M",
+            status_tip="根据直方图自动判断该往哪个方向调",
+            icon_text="一键美化",
+            icon="auto",
+        )
+        registry.create(
+            "image.mosaic",
+            "打码遮挡(&K)",
+            slot=self._begin_mosaic,
+            shortcut="M",
+            status_tip="框选一块区域，把里面的号码、门牌糊掉",
+            icon_text="打码",
+            icon="mosaic",
+        )
+        registry.create(
+            "image.caption",
+            "加文字(&T)…",
+            slot=self._add_caption,
+            shortcut="T",
+            status_tip="在图片上加一行说明文字或水印",
+        )
+        registry.create(
+            "file.export_size",
+            "导出为指定大小(&E)…",
+            slot=self._export_sized,
+            status_tip="压缩到能发出去的文件大小",
+        )
 
         registry.create(
             "view.zoom_in",
@@ -501,6 +540,7 @@ class MainWindow(QMainWindow):
         registry.create_menu("file", "文件(&F)", menubar)
         registry.add("file", "file.open")
         registry.add("file", "file.save", "file.save_as")
+        registry.add("file", "file.export_size")
         registry.add_separator("file")
         registry.add("file", "file.exit")
 
@@ -531,6 +571,10 @@ class MainWindow(QMainWindow):
             "image.denoise.median",
         )
         registry.add("image", "image.equalize")
+        registry.add_separator("image")
+        registry.add("image", "image.auto")
+        registry.add_separator("image")
+        registry.add("image", "image.mosaic", "image.caption")
 
         registry.create_menu("view", "视图(&V)", menubar)
         registry.add("view", "view.zoom_in", "view.zoom_out")
@@ -565,6 +609,7 @@ class MainWindow(QMainWindow):
             "image.flip_vertical",
         )
         self._add_crop_button(toolbar)
+        self._actions.add_to_toolbar(toolbar, "image.auto", "image.mosaic")
         toolbar.addSeparator()
         self._actions.add_to_toolbar(toolbar, "view.zoom_out", "view.zoom_in", "view.fit")
         self.addToolBar(toolbar)
@@ -679,16 +724,26 @@ class MainWindow(QMainWindow):
             QApplication.restoreOverrideCursor()
 
     def _begin_crop(self, aspect_ratio: float | None) -> None:
+        self._start_selection("crop", aspect_ratio, "拖动裁剪框，按 Enter 应用，Esc 取消")
+
+    def _begin_mosaic(self) -> None:
+        self._start_selection("mosaic", None, "框选要遮住的区域，按 Enter 打码，Esc 取消")
+
+    def _start_selection(self, purpose: str, aspect_ratio: float | None, message: str) -> None:
+        """Reuse the crop overlay for any tool that only needs a rectangle."""
         if self._document.is_empty:
             self.statusBar().showMessage("请先打开一张图片", 3000)
             return
+        self._crop_purpose = purpose
         self._canvas.begin_crop(aspect_ratio)
-        self.statusBar().showMessage(
-            "拖动裁剪框，按 Enter 应用，Esc 取消",
-            6000,
-        )
+        self.statusBar().showMessage(message, 6000)
 
     def _on_crop_accepted(self, rect: QRect) -> None:
+        purpose, self._crop_purpose = self._crop_purpose, "crop"
+        if purpose == "mosaic":
+            self._apply_mosaic(rect)
+            return
+
         image = self._document.image
         target = rect.normalized().intersected(image.rect())
         if target.isEmpty():
@@ -703,8 +758,83 @@ class MainWindow(QMainWindow):
                 4000,
             )
 
+    def _apply_mosaic(self, rect: QRect) -> None:
+        target = rect.normalized().intersected(self._document.image.rect())
+        if target.isEmpty():
+            self.statusBar().showMessage("打码区域无效", 3000)
+            return
+        command = self.apply_operation("打码", lambda source: pixelate_region(source, target))
+        if command is not None:
+            self.statusBar().showMessage(
+                f"已遮住 {target.width()} × {target.height()} 的区域",
+                4000,
+            )
+
     def _on_crop_cancelled(self) -> None:
-        self.statusBar().showMessage("已取消裁剪", 2500)
+        self._crop_purpose = "crop"
+        self.statusBar().showMessage("已取消", 2500)
+
+    def _auto_enhance(self) -> None:
+        if self._document.is_empty:
+            self.statusBar().showMessage("请先打开一张图片", 3000)
+            return
+
+        advice = suggest_adjustment(self._document.image)
+        if advice.is_empty:
+            self.statusBar().showMessage("；".join(advice.notes), 6000)
+            return
+        enhance = self._pipeline.auto_enhance
+        if self.apply_operation("一键美化", enhance) is not None:
+            self.statusBar().showMessage("；".join(advice.notes), 8000)
+
+    def _add_caption(self) -> None:
+        if self._document.is_empty:
+            self.statusBar().showMessage("请先打开一张图片", 3000)
+            return
+
+        dialog = CaptionDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted or not dialog.caption:
+            return
+        text, size, position = dialog.caption, dialog.font_size, dialog.position
+        command = self.apply_operation(
+            "加文字",
+            lambda source: add_caption(source, text, size=size, position=position),
+        )
+        if command is not None:
+            self.statusBar().showMessage(f"已加上「{text}」", 4000)
+
+    def _export_sized(self) -> None:
+        if self._document.is_empty:
+            self.statusBar().showMessage("请先打开一张图片", 3000)
+            return
+
+        dialog = ExportDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        target = dialog.target_bytes
+        quality = quality_for_target(self._document.image, target)
+        if quality is None:
+            QMessageBox.information(
+                self,
+                "压不到这么小",
+                "即使把画质降到最低也超过目标大小。\n请先用「调整尺寸」缩小画面再导出。",
+            )
+            return
+
+        stem = self._document.path.stem if self._document.path else "未命名"
+        start = self._last_directory() / f"{stem}.jpg"
+        path, _ = QFileDialog.getSaveFileName(self, "导出 JPEG", str(start), JPEG_EXPORT_FILTER)
+        if not path:
+            return
+
+        destination = Path(path)
+        if destination.suffix.lower() not in {".jpg", ".jpeg"}:
+            destination = destination.with_suffix(".jpg")
+        if self.save_to(destination, quality=quality):
+            self.statusBar().showMessage(
+                f"已按质量 {quality} 导出（目标 {target // 1024} KB）", 5000
+            )
 
     def _resize_image(self) -> None:
         if self._document.is_empty:
@@ -888,8 +1018,10 @@ class MainWindow(QMainWindow):
             "关于 Image Edit",
             f"<h3>Image Edit {__version__}</h3>"
             "<p>基于 PySide6 的桌面图片编辑器。</p>"
-            "<p>支持平滑缩放平移、旋转、镜像以及自由和常用比例裁剪；"
-            "新功能可以通过 apply_operation 和动作注册表接入。</p>",
+            "<p>打开一张照片，剩下的可以交给「一键美化」："
+            "它读直方图，再告诉你调了什么。</p>"
+            "<p>另外支持裁剪、旋转镜像、降噪、打码遮挡、加一行文字，"
+            "以及压缩到指定大小再发出去。</p>",
         )
 
     # -- window state ----------------------------------------------------
@@ -910,6 +1042,7 @@ class MainWindow(QMainWindow):
         for key in (
             "file.save",
             "file.save_as",
+            "file.export_size",
             "image.rotate_left",
             "image.rotate_right",
             "image.rotate_180",
@@ -925,6 +1058,9 @@ class MainWindow(QMainWindow):
             "image.denoise.gaussian",
             "image.denoise.median",
             "image.equalize",
+            "image.auto",
+            "image.mosaic",
+            "image.caption",
             "view.zoom_in",
             "view.zoom_out",
             "view.actual_size",

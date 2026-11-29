@@ -79,6 +79,11 @@ class ImagePipeline:
     def equalize(self, image: QImage) -> QImage:
         return self._call(GpuPipeline.equalize, image_ops.equalize, image)
 
+    def auto_enhance(self, image: QImage) -> QImage:
+        """One click: read the histogram, then run the sliders it implies."""
+        advice = image_ops.suggest_adjustment(image)
+        return self.adjust_colors(image, *advice.values())
+
     # -- denoise ---------------------------------------------------------
     def box_blur(self, image: QImage, radius: int = 1) -> QImage:
         return self._call(GpuPipeline.box_blur, filters.box_blur, image, radius)

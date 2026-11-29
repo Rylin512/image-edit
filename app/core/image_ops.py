@@ -6,8 +6,20 @@ test and lets any new feature reuse them through ``MainWindow.apply_operation``.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRect, Qt
-from PySide6.QtGui import QImage, QPainter, QTransform
+from dataclasses import dataclass
+from math import sqrt
+
+from PySide6.QtCore import QBuffer, QIODevice, QPointF, QRect, Qt
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetricsF,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QTransform,
+)
 
 
 def _require_image(image: QImage) -> QImage:
@@ -428,3 +440,230 @@ def equalize(image: QImage) -> QImage:
     result = patched.convertToFormat(QImage.Format.Format_ARGB32)
     apply_alpha(result, image)
     return result
+
+
+# -- plain-language helpers -------------------------------------------------
+# Thresholds for the auto advisor. They are deliberately conservative, so a
+# snapshot that was already fine comes back unchanged.
+DARK_MEAN = 108.0
+BRIGHT_MEAN = 170.0
+FLAT_STDEV = 44.0
+MOSAIC_BLOCK = 12
+CAPTION_RATIO = 0.055
+CAPTION_POSITIONS = ("top", "center", "bottom")
+QUALITY_FLOOR = 25
+QUALITY_CEILING = 95
+
+
+@dataclass(frozen=True)
+class ColorAdvice:
+    """What "one click" suggests, plus the reasons written for humans."""
+
+    brightness: int = 0
+    contrast: int = 0
+    saturation: int = 0
+    vibrance: int = 0
+    notes: tuple[str, ...] = ()
+
+    @property
+    def is_empty(self) -> bool:
+        return not any((self.brightness, self.contrast, self.saturation, self.vibrance))
+
+    def values(self) -> tuple[int, int, int, int]:
+        """The positional arguments :func:`adjust_colors` expects."""
+        return (self.brightness, self.contrast, self.saturation, self.vibrance)
+
+
+def _weighted_mean(counts: list[int]) -> float:
+    total = sum(counts)
+    if total <= 0:
+        return 0.0
+    return sum(value * count for value, count in enumerate(counts)) / total
+
+
+def _weighted_stdev(counts: list[int], mean: float) -> float:
+    total = sum(counts)
+    if total <= 0:
+        return 0.0
+    variance = sum(count * (value - mean) ** 2 for value, count in enumerate(counts)) / total
+    return sqrt(variance)
+
+
+def suggest_adjustment(image: QImage) -> ColorAdvice:
+    """Read the histogram and decide where the colour sliders should go.
+
+    This is the point of the feature: the user does not have to know what a
+    histogram is, or that "washed out" means "a small standard deviation". The
+    program measures it and says so in one sentence.
+    """
+    _require_image(image)
+    red, green, blue = histogram(image)
+    luma = [0.299 * red[i] + 0.587 * green[i] + 0.114 * blue[i] for i in range(256)]
+
+    mean = _weighted_mean(luma)
+    stdev = _weighted_stdev(luma, mean)
+
+    notes: list[str] = []
+    brightness = 0
+    if mean < DARK_MEAN:
+        brightness = min(55, round((128.0 - mean) / 3.0))
+        notes.append("整体偏暗，已提亮")
+    elif mean > BRIGHT_MEAN:
+        brightness = max(-45, round((128.0 - mean) / 4.0))
+        notes.append("整体偏亮，已压暗")
+
+    contrast = 0
+    if stdev < FLAT_STDEV:
+        contrast = 28
+        notes.append("画面发灰，已提高对比度")
+
+    vibrance = 0
+    if brightness or contrast:
+        vibrance = 16
+        notes.append("顺手加了一点自然饱和度")
+
+    if not notes:
+        return ColorAdvice(notes=("明暗和色彩已经不错，不需要调整",))
+    return ColorAdvice(
+        brightness=brightness,
+        contrast=contrast,
+        vibrance=vibrance,
+        notes=tuple(notes),
+    )
+
+
+def auto_enhance(image: QImage) -> QImage:
+    """Apply whatever :func:`suggest_adjustment` recommends, in one pass."""
+    return adjust_colors(image, *suggest_adjustment(image).values())
+
+
+def pixelate_region(image: QImage, rect: QRect, block: int = MOSAIC_BLOCK) -> QImage:
+    """Replace ``rect`` with solid blocks so the detail inside cannot be read.
+
+    Downsampling and then scaling back up with nearest neighbour collapses each
+    ``block`` x ``block`` area to one colour, while the average keeps the patch
+    in the same tonal range as its surroundings.
+    """
+    _require_image(image)
+    target = rect.normalized().intersected(image.rect())
+    if target.isEmpty():
+        raise ValueError("打码区域超出图像范围")
+    if block < 2:
+        raise ValueError("打码方块不能小于 2 像素")
+
+    columns = max(1, target.width() // block)
+    rows = max(1, target.height() // block)
+    tiny = image.copy(target).scaled(
+        columns,
+        rows,
+        Qt.AspectRatioMode.IgnoreAspectRatio,
+        Qt.TransformationMode.SmoothTransformation,
+    )
+    blocks = tiny.scaled(
+        target.size(),
+        Qt.AspectRatioMode.IgnoreAspectRatio,
+        Qt.TransformationMode.FastTransformation,
+    )
+
+    result = image.copy()
+    painter = QPainter(result)
+    painter.drawImage(target.topLeft(), blocks)
+    painter.end()
+    return result
+
+
+def _caption_font(image: QImage, size: int | None) -> QFont:
+    font = QFont()
+    font.setPixelSize(size or max(12, round(image.height() * CAPTION_RATIO)))
+    font.setWeight(QFont.Weight.DemiBold)
+    return font
+
+
+def _fit_caption(font: QFont, text: str, width: int) -> QFont:
+    """Shrink the font until the caption fits across 92% of the image."""
+    limit = width * 0.92
+    while font.pixelSize() > 8 and QFontMetricsF(font).horizontalAdvance(text) > limit:
+        font.setPixelSize(font.pixelSize() - 1)
+    return font
+
+
+def add_caption(
+    image: QImage,
+    text: str,
+    *,
+    size: int | None = None,
+    position: str = "bottom",
+    color: QColor | None = None,
+) -> QImage:
+    """Draw a centred caption with a dark outline so it reads on any photo."""
+    _require_image(image)
+    caption = text.strip()
+    if not caption:
+        return image.copy()
+    if position not in CAPTION_POSITIONS:
+        raise ValueError(f"未知的文字位置：{position}")
+
+    font = _fit_caption(_caption_font(image, size), caption, image.width())
+    metrics = QFontMetricsF(font)
+    text_width = metrics.horizontalAdvance(caption)
+    x = max(0.0, (image.width() - text_width) / 2.0)
+
+    if position == "top":
+        baseline = metrics.height()
+    elif position == "center":
+        baseline = (image.height() + metrics.ascent() - metrics.descent()) / 2.0
+    else:
+        baseline = image.height() - metrics.descent() - max(8.0, metrics.height() * 0.35)
+
+    path = QPainterPath()
+    path.addText(QPointF(x, baseline), font, caption)
+
+    outline = QPen(QColor(0, 0, 0, 170))
+    outline.setWidthF(max(2.0, font.pixelSize() / 9.0))
+    outline.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+
+    result = image.copy()
+    painter = QPainter(result)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.strokePath(path, outline)
+    painter.fillPath(path, color or QColor(255, 255, 255))
+    painter.end()
+    return result
+
+
+def encoded_size(image: QImage, image_format: str = "jpg", quality: int = 90) -> int:
+    """Bytes the image would take when encoded, without writing a file."""
+    buffer = QBuffer()
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    image.save(buffer, image_format, quality)
+    return int(buffer.size())
+
+
+def quality_for_target(
+    image: QImage,
+    target_bytes: int,
+    image_format: str = "jpg",
+    *,
+    floor: int = QUALITY_FLOOR,
+    ceiling: int = QUALITY_CEILING,
+) -> int | None:
+    """Largest quality whose encoded size still fits ``target_bytes``.
+
+    ``None`` means even the floor quality is too big, so the caller has to
+    offer shrinking the image first. A binary search needs about seven encodes
+    for the whole 25..95 range, which is why "make it under 2 MB" feels instant.
+    """
+    _require_image(image)
+    if target_bytes <= 0:
+        raise ValueError("目标体积必须大于 0")
+
+    best: int | None = None
+    low, high = floor, ceiling
+    while low <= high:
+        quality = (low + high) // 2
+        if encoded_size(image, image_format, quality) <= target_bytes:
+            best = quality
+            low = quality + 1
+        else:
+            high = quality - 1
+    return best

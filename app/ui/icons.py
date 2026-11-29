@@ -194,6 +194,50 @@ def _draw(name: str, painter: QPainter, color: str) -> None:
             "1:1",
         )
 
+    elif name == "auto":
+        # A four-point sparkle: reads as "let the program decide".
+        star = QPainterPath()
+        star.moveTo(11.0, 3.6)
+        star.lineTo(12.8, 9.2)
+        star.lineTo(18.4, 11.0)
+        star.lineTo(12.8, 12.8)
+        star.lineTo(11.0, 18.4)
+        star.lineTo(9.2, 12.8)
+        star.lineTo(3.6, 11.0)
+        star.lineTo(9.2, 9.2)
+        star.closeSubpath()
+        painter.drawPath(star)
+
+        spark = QPainterPath()
+        spark.moveTo(18.0, 3.2)
+        spark.lineTo(18.9, 5.5)
+        spark.lineTo(21.2, 6.4)
+        spark.lineTo(18.9, 7.3)
+        spark.lineTo(18.0, 9.6)
+        spark.lineTo(17.1, 7.3)
+        spark.lineTo(14.8, 6.4)
+        spark.lineTo(17.1, 5.5)
+        spark.closeSubpath()
+        painter.drawPath(spark)
+
+    elif name == "mosaic":
+        painter.drawRoundedRect(QRectF(3.4, 3.4, 17.2, 17.2), 2.0, 2.0)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(color))
+        for left, top, size in (
+            (6.0, 6.0, 4.2),
+            (11.0, 6.0, 3.0),
+            (15.0, 6.0, 3.2),
+            (6.0, 11.2, 3.0),
+            (10.0, 10.8, 4.8),
+            (15.6, 11.6, 2.6),
+            (6.0, 15.0, 3.4),
+            (10.6, 16.0, 2.8),
+            (14.4, 15.2, 2.8),
+        ):
+            painter.drawRect(QRectF(left, top, size, size))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+
     else:
         raise ValueError(f"Unknown icon: {name}")
 

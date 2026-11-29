@@ -78,8 +78,13 @@ class ImageDocument(QObject):
         self._set_image(image)
         self.set_modified(modified)
 
-    def save(self, path: str | Path | None = None) -> bool:
-        """Atomically write the current image to ``path`` (or the current path)."""
+    def save(self, path: str | Path | None = None, *, quality: int | None = None) -> bool:
+        """Atomically write the current image to ``path`` (or the current path).
+
+        ``quality`` only matters for lossy formats; ``None`` keeps the default
+        JPEG quality. The size-targeted export passes the quality that made the
+        encoded image fit its budget.
+        """
         if self._image.isNull():
             return False
 
@@ -92,7 +97,8 @@ class ImageDocument(QObject):
             logger.warning("Unsupported image format: %s", target)
             return False
 
-        quality = JPEG_QUALITY if image_format in {"jpg", "jpeg"} else -1
+        if quality is None:
+            quality = JPEG_QUALITY if image_format in {"jpg", "jpeg"} else -1
         output = QSaveFile(str(target))
         if not output.open(QIODevice.OpenModeFlag.WriteOnly):
             logger.warning(
