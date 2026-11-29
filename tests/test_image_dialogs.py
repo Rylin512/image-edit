@@ -30,3 +30,19 @@ def test_adjust_dialog_resets_to_neutral(qapp) -> None:
     dialog._reset()
 
     assert (dialog.brightness, dialog.contrast) == (0, 0)
+
+
+def test_adjust_dialog_exposes_four_sliders(qapp) -> None:
+    dialog = AdjustDialog()
+    seen: list[tuple[int, int, int, int]] = []
+    dialog.valuesChanged.connect(lambda *values: seen.append(values))
+
+    dialog._saturation.setValue(30)
+    dialog._vibrance.setValue(-20)
+
+    assert dialog.values == (0, 0, 30, -20)
+    assert seen[-1] == (0, 0, 30, -20)
+
+    dialog._reset()
+
+    assert dialog.values == (0, 0, 0, 0)

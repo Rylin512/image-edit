@@ -133,15 +133,7 @@ def adjust_brightness_contrast(image: QImage, brightness: int = 0, contrast: int
 
     # RGB32 is four bytes per pixel with no padding, so one translation table
     # covers every colour byte of the image.
-    work = image.convertToFormat(QImage.Format.Format_RGB32)
-    pixels = bytes(work.constBits()).translate(_channel_lut(brightness, contrast))
-    patched = QImage(
-        pixels,
-        work.width(),
-        work.height(),
-        work.bytesPerLine(),
-        QImage.Format.Format_RGB32,
-    ).copy()
+    patched = _translate_rgb(image, _channel_lut(brightness, contrast))
 
     if not image.hasAlphaChannel():
         return patched
@@ -157,6 +149,196 @@ def apply_alpha(target: QImage, source: QImage) -> None:
     painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
     painter.drawImage(0, 0, source)
     painter.end()
+
+
+def _with_alpha(result: QImage, source: QImage) -> QImage:
+    """Restore ``source``'s transparency after an RGB-only operation."""
+    if not source.hasAlphaChannel():
+        return result
+    rgba = result.convertToFormat(QImage.Format.Format_ARGB32)
+    apply_alpha(rgba, source)
+    return rgba
+
+
+def _translate_rgb(image: QImage, lut: bytes) -> QImage:
+    """Run a 256-entry table over every colour byte of an RGB32 copy.
+
+    RGB32 stores a fourth, unused byte per pixel. Qt keeps it at 0xFF and some
+    composition modes read it as alpha, so it is restored after the table runs
+    — otherwise a later Multiply would treat the pixel as transparent.
+    """
+    work = image.convertToFormat(QImage.Format.Format_RGB32)
+    width, height = work.width(), work.height()
+    data = bytearray(bytes(work.constBits()).translate(lut))
+    data[3::4] = b"\xff" * (width * height)
+    return QImage(
+        bytes(data),
+        width,
+        height,
+        work.bytesPerLine(),
+        QImage.Format.Format_RGB32,
+    ).copy()
+
+
+def _scale_rgb(image: QImage, factor: float) -> QImage:
+    """Multiply every colour channel by ``factor``, clamped to 0..255."""
+    lut = bytes(min(255, max(0, round(value * factor))) for value in range(256))
+    return _translate_rgb(image, lut)
+
+
+def _invert_rgb(image: QImage) -> QImage:
+    return _translate_rgb(image, bytes(255 - value for value in range(256)))
+
+
+def _add_rgb(first: QImage, second: QImage) -> QImage:
+    out = QImage(first.size(), QImage.Format.Format_RGB32)
+    out.fill(Qt.GlobalColor.black)
+    painter = QPainter(out)
+    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+    painter.drawImage(0, 0, first)
+    painter.drawImage(0, 0, second)
+    painter.end()
+    return out
+
+
+def _difference(first: QImage, second: QImage) -> QImage:
+    out = first.convertToFormat(QImage.Format.Format_RGB32).copy()
+    painter = QPainter(out)
+    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Difference)
+    painter.drawImage(0, 0, second)
+    painter.end()
+    return out
+
+
+def adjust_saturation(image: QImage, amount: int = 0) -> QImage:
+    """Scale every pixel's distance from its grey value.
+
+    ``amount`` runs from -100 (fully grey) to 100 (double saturation); greys
+    keep their luminance at every setting. Turning saturation down is a plain
+    weighted sum of the colour image and its greyscale version. Turning it up
+    needs ``c + t * (c - grey)``, so the subtraction runs at half scale to keep
+    headroom in 8 bits and is doubled afterwards.
+    """
+    _require_image(image)
+    if amount == 0:
+        return image.copy()
+
+    factor = max(0.0, 1.0 + amount / 100.0)
+    colour = image.convertToFormat(QImage.Format.Format_RGB32)
+    grey = to_grayscale(image).convertToFormat(QImage.Format.Format_RGB32)
+
+    if factor < 1.0:
+        blended = _add_rgb(
+            _scale_rgb(colour, factor),
+            _scale_rgb(grey, 1.0 - factor),
+        )
+        return _with_alpha(blended, image)
+
+    if factor == 1.0:
+        return image.copy()
+
+    # Half-scale terms keep every intermediate inside 0..255: the inverse-sum
+    # trick below clamps to zero exactly where the correction would go negative.
+    high = _scale_rgb(colour, factor / 2.0)
+    low = _scale_rgb(grey, (factor - 1.0) / 2.0)
+    difference = _invert_rgb(_add_rgb(_invert_rgb(high), low))
+    boosted = _scale_rgb(difference, 2.0)
+    return _with_alpha(boosted, image)
+
+
+def _vibrance_weight(image: QImage) -> QImage:
+    """Per-pixel protection mask: near-grey pixels get full weight."""
+    colour = image.convertToFormat(QImage.Format.Format_RGB32)
+    grey = to_grayscale(image).convertToFormat(QImage.Format.Format_RGB32)
+    chroma = _difference(colour, grey).convertToFormat(QImage.Format.Format_Grayscale8)
+    # 8-bit chroma scaled by two, so vivid pixels fall to zero and keep their
+    # saturation instead of being pushed into clipping.
+    lut = bytes(min(255, max(0, 255 - 2 * value)) for value in range(256))
+    data = bytes(chroma.constBits()).translate(lut)
+    return QImage(
+        data,
+        chroma.width(),
+        chroma.height(),
+        chroma.bytesPerLine(),
+        QImage.Format.Format_Grayscale8,
+    ).copy()
+
+
+def _multiply(first: QImage, second: QImage) -> QImage:
+    out = first.convertToFormat(QImage.Format.Format_RGB32).copy()
+    painter = QPainter(out)
+    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Multiply)
+    painter.drawImage(0, 0, second)
+    painter.end()
+    return out
+
+
+def _blend_by_weight(base: QImage, top: QImage, weight: QImage) -> QImage:
+    """out = base * (1 - w) + top * w using a grey 0..255 weight image.
+
+    Qt 6 has no writable alpha mask, so both halves are produced with
+    ``CompositionMode_Multiply`` and added: ``top * w + base * (255 - w)``.
+    """
+    grey = weight.convertToFormat(QImage.Format.Format_Grayscale8)
+    inverse_data = bytes(grey.constBits()).translate(bytes(255 - v for v in range(256)))
+    inverse = QImage(
+        inverse_data,
+        grey.width(),
+        grey.height(),
+        grey.bytesPerLine(),
+        QImage.Format.Format_Grayscale8,
+    ).copy()
+
+    weight_rgb = grey.convertToFormat(QImage.Format.Format_RGB32)
+    inverse_rgb = inverse.convertToFormat(QImage.Format.Format_RGB32)
+    return _add_rgb(
+        _multiply(top, weight_rgb),
+        _multiply(base, inverse_rgb),
+    )
+
+
+def adjust_vibrance(image: QImage, amount: int = 0) -> QImage:
+    """Saturate muted colours while leaving vivid ones alone.
+
+    Already saturated pixels get little or no boost, which is what keeps skin
+    tones and strong colours from clipping: the blend weight comes from each
+    pixel's distance to its own grey value.
+    """
+    _require_image(image)
+    if amount == 0:
+        return image.copy()
+
+    base = image.convertToFormat(QImage.Format.Format_RGB32)
+    weight = _vibrance_weight(image)
+    boosted = adjust_saturation(image, amount).convertToFormat(QImage.Format.Format_RGB32)
+    blended = _blend_by_weight(base, boosted, weight)
+    return _with_alpha(blended, image)
+
+
+def adjust_colors(
+    image: QImage,
+    brightness: int = 0,
+    contrast: int = 0,
+    saturation: int = 0,
+    vibrance: int = 0,
+) -> QImage:
+    """Apply the four colour sliders in one undoable step.
+
+    Each stage is skipped when its slider sits at zero, so an untouched dialog
+    costs nothing and a single-slider change runs only that stage.
+    """
+    _require_image(image)
+    if not any((brightness, contrast, saturation, vibrance)):
+        return image.copy()
+
+    result = image
+    if brightness or contrast:
+        result = adjust_brightness_contrast(result, brightness, contrast)
+    if saturation:
+        result = adjust_saturation(result, saturation)
+    if vibrance:
+        result = adjust_vibrance(result, vibrance)
+    return result
 
 
 def histogram(image: QImage, sample_size: int = 256) -> tuple[list[int], list[int], list[int]]:

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QRect, QSettings, QSize, Qt
+from PySide6.QtCore import QByteArray, QRect, QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import (
     QCloseEvent,
     QDragEnterEvent,
@@ -32,7 +32,7 @@ from app.core.commands import ImageOperationCommand, apply_image_operation
 from app.core.document import ImageDocument
 from app.core.filters import box_blur, gaussian_blur, median_blur
 from app.core.image_ops import (
-    adjust_brightness_contrast,
+    adjust_colors,
     crop_image,
     equalize,
     flip_horizontal,
@@ -70,6 +70,10 @@ CROP_RATIOS: tuple[tuple[str, str, float], ...] = (
     ("image.crop.9_16", "9:16 竖屏", 9.0 / 16.0),
 )
 
+# Live previews are computed on a copy no larger than this, then painted back
+# at the document size through the pixmap's device pixel ratio.
+PREVIEW_LONGEST = 1400
+
 
 class MainWindow(QMainWindow):
     """Shell that owns the document, undo stack and canvas."""
@@ -85,6 +89,13 @@ class MainWindow(QMainWindow):
         self._actions = ActionRegistry(self)
         self._titlebar_themed = False
         self._crop_menu_button: QToolButton | None = None
+        self._preview_source: QImage | None = None
+        self._preview_ratio = 1.0
+        self._pending_values: tuple[int, int, int, int] | None = None
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(16)
+        self._preview_timer.timeout.connect(self._render_preview)
 
         self.setMinimumSize(760, 500)
         self._canvas = CanvasView(self)
@@ -369,10 +380,10 @@ class MainWindow(QMainWindow):
         )
         registry.create(
             "image.adjust",
-            "亮度/对比度(&B)…",
+            "色彩调整(&B)…",
             slot=self._adjust_colors,
             shortcut="Ctrl+L",
-            status_tip="调整图像亮度与对比度",
+            status_tip="调整亮度、对比度、饱和度与自然饱和度",
         )
         registry.create(
             "image.grayscale",
@@ -701,22 +712,80 @@ class MainWindow(QMainWindow):
             )
 
     def _adjust_colors(self) -> None:
+        """Open the colour dialog and preview every slider move on the canvas.
+
+        The preview runs on a downscaled copy so that even a 12 MP photo keeps
+        up with the slider; the full-resolution pass happens once on accept and
+        goes through the undo stack as a single step.
+        """
         if self._document.is_empty:
             self.statusBar().showMessage("请先打开一张图片", 3000)
             return
 
         dialog = AdjustDialog(self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
+        self._preview_source, self._preview_ratio = self._preview_copy(self._document.image)
+        self._pending_values = None
+        dialog.valuesChanged.connect(self._on_adjust_changed)
+        try:
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+            values = dialog.values
+        finally:
+            self._preview_source = None
+            self._pending_values = None
+            self._canvas.set_image(self._document.image, reset_view=False)
 
-        brightness, contrast = dialog.brightness, dialog.contrast
-        if brightness == 0 and contrast == 0:
+        if not accepted:
+            return
+        self._apply_color_values(values)
+
+    def _apply_color_values(self, values: tuple[int, int, int, int]) -> None:
+        """Commit the dialog's four sliders as a single undoable step."""
+        if not any(values):
             self.statusBar().showMessage("未做任何调整", 3000)
             return
         self._apply_transform(
-            "亮度/对比度",
-            lambda source: adjust_brightness_contrast(source, brightness, contrast),
+            "亮度/对比度/饱和度",
+            lambda source: adjust_colors(source, *values),
         )
+
+    def _on_adjust_changed(
+        self, brightness: int, contrast: int, saturation: int, vibrance: int
+    ) -> None:
+        if self._preview_source is None:
+            return
+        self._pending_values = (brightness, contrast, saturation, vibrance)
+        # Restarting a single-shot timer collapses bursts of slider events into
+        # one render, so a fast drag never queues work it cannot keep up with.
+        self._preview_timer.start()
+
+    def _render_preview(self) -> None:
+        values = self._pending_values
+        if values is None or self._preview_source is None:
+            return
+        self._pending_values = None
+        if not any(values):
+            self._canvas.set_image(self._document.image, reset_view=False)
+            return
+        preview = adjust_colors(self._preview_source, *values)
+        self._canvas.set_image(
+            preview,
+            reset_view=False,
+            pixel_ratio=self._preview_ratio,
+        )
+
+    @staticmethod
+    def _preview_copy(image: QImage) -> tuple[QImage, float]:
+        longest = max(image.width(), image.height())
+        if longest <= PREVIEW_LONGEST:
+            return image, 1.0
+        scale = PREVIEW_LONGEST / longest
+        preview = image.scaled(
+            max(1, round(image.width() * scale)),
+            max(1, round(image.height() * scale)),
+            Qt.AspectRatioMode.IgnoreAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        return preview, image.width() / preview.width()
 
     def _toggle_histogram(self, checked: bool) -> None:
         self._canvas.set_histogram_visible(checked)
