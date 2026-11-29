@@ -70,9 +70,11 @@ CROP_RATIOS: tuple[tuple[str, str, float], ...] = (
     ("image.crop.9_16", "9:16 竖屏", 9.0 / 16.0),
 )
 
-# Live previews are computed on a copy no larger than this, then painted back
-# at the document size through the pixmap's device pixel ratio.
-PREVIEW_LONGEST = 1400
+# Live previews render on a copy no larger than these limits and are painted
+# back at document size through the pixmap's device pixel ratio.
+PREVIEW_COARSE = 900
+PREVIEW_FINE = 1400
+PREVIEW_FINE_MAX = 1800
 
 
 class MainWindow(QMainWindow):
@@ -89,13 +91,17 @@ class MainWindow(QMainWindow):
         self._actions = ActionRegistry(self)
         self._titlebar_themed = False
         self._crop_menu_button: QToolButton | None = None
-        self._preview_source: QImage | None = None
-        self._preview_ratio = 1.0
-        self._pending_values: tuple[int, int, int, int] | None = None
+        self._adjust_dialog: AdjustDialog | None = None
+        self._adjust_values: tuple[int, int, int, int] = (0, 0, 0, 0)
+        self._preview_cache: dict[str, object] = {}
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
         self._preview_timer.setInterval(16)
-        self._preview_timer.timeout.connect(self._render_preview)
+        self._preview_timer.timeout.connect(lambda: self._render_preview("coarse"))
+        self._refine_timer = QTimer(self)
+        self._refine_timer.setSingleShot(True)
+        self._refine_timer.setInterval(220)
+        self._refine_timer.timeout.connect(lambda: self._render_preview("fine"))
 
         self.setMinimumSize(760, 500)
         self._canvas = CanvasView(self)
@@ -149,6 +155,7 @@ class MainWindow(QMainWindow):
 
     def _load_path_unchecked(self, path: str | Path) -> bool:
         """Load a file after the caller has already handled unsaved changes."""
+        self._cancel_adjust_dialog()
         target = Path(path)
         if not self._document.load(target):
             QMessageBox.warning(self, "打开失败", f"无法打开图片：\n{target}")
@@ -609,6 +616,9 @@ class MainWindow(QMainWindow):
 
     # -- signal handlers -------------------------------------------------
     def _on_image_changed(self) -> None:
+        # A live adjustment refers to the previous pixels; drop it rather than
+        # keep previewing against a document that moved underneath it.
+        self._cancel_adjust_dialog()
         self._canvas.set_image(self._document.image, reset_view=False)
         self._update_document_labels()
         self._update_action_states()
@@ -712,31 +722,46 @@ class MainWindow(QMainWindow):
             )
 
     def _adjust_colors(self) -> None:
-        """Open the colour dialog and preview every slider move on the canvas.
+        """Open the colour dialog, previewing every slider move on the canvas.
 
-        The preview runs on a downscaled copy so that even a 12 MP photo keeps
-        up with the slider; the full-resolution pass happens once on accept and
-        goes through the undo stack as a single step.
+        The dialog is modeless on purpose: zooming and panning keep working
+        while the sliders are live, which is what makes judging saturation at
+        different magnifications practical. Previews render on a downscaled copy
+        (coarse while dragging, finer once the sliders settle) and are painted
+        back at document size through the pixmap's device pixel ratio, so the
+        camera never moves and the image never jumps.
         """
         if self._document.is_empty:
             self.statusBar().showMessage("请先打开一张图片", 3000)
             return
+        if self._adjust_dialog is not None:
+            self._adjust_dialog.raise_()
+            self._adjust_dialog.activateWindow()
+            return
 
         dialog = AdjustDialog(self)
-        self._preview_source, self._preview_ratio = self._preview_copy(self._document.image)
-        self._pending_values = None
+        dialog.setModal(False)
         dialog.valuesChanged.connect(self._on_adjust_changed)
-        try:
-            accepted = dialog.exec() == QDialog.DialogCode.Accepted
-            values = dialog.values
-        finally:
-            self._preview_source = None
-            self._pending_values = None
-            self._canvas.set_image(self._document.image, reset_view=False)
+        dialog.accepted.connect(lambda: self._finish_adjust(accepted=True))
+        dialog.rejected.connect(lambda: self._finish_adjust(accepted=False))
+        self._adjust_dialog = dialog
+        self._adjust_values = (0, 0, 0, 0)
+        self._preview_cache.clear()
+        dialog.show()
 
-        if not accepted:
-            return
-        self._apply_color_values(values)
+    def _finish_adjust(self, *, accepted: bool) -> None:
+        dialog = self._adjust_dialog
+        self._adjust_dialog = None
+        values = dialog.values if dialog is not None else (0, 0, 0, 0)
+        if dialog is not None:
+            dialog.deleteLater()
+
+        self._preview_timer.stop()
+        self._refine_timer.stop()
+        self._preview_cache.clear()
+        self._canvas.set_image(self._document.image, reset_view=False)
+        if accepted:
+            self._apply_color_values(values)
 
     def _apply_color_values(self, values: tuple[int, int, int, int]) -> None:
         """Commit the dialog's four sliders as a single undoable step."""
@@ -751,41 +776,61 @@ class MainWindow(QMainWindow):
     def _on_adjust_changed(
         self, brightness: int, contrast: int, saturation: int, vibrance: int
     ) -> None:
-        if self._preview_source is None:
+        if self._adjust_dialog is None:
             return
-        self._pending_values = (brightness, contrast, saturation, vibrance)
-        # Restarting a single-shot timer collapses bursts of slider events into
-        # one render, so a fast drag never queues work it cannot keep up with.
+        self._adjust_values = (brightness, contrast, saturation, vibrance)
+        # Coarse pass immediately, fine pass once the sliders stop moving: the
+        # drag stays fluid and the picture sharpens a moment after release.
         self._preview_timer.start()
+        self._refine_timer.start()
 
-    def _render_preview(self) -> None:
-        values = self._pending_values
-        if values is None or self._preview_source is None:
+    def _render_preview(self, quality: str) -> None:
+        if self._adjust_dialog is None:
             return
-        self._pending_values = None
+        values = self._adjust_values
         if not any(values):
             self._canvas.set_image(self._document.image, reset_view=False)
             return
-        preview = adjust_colors(self._preview_source, *values)
-        self._canvas.set_image(
-            preview,
-            reset_view=False,
-            pixel_ratio=self._preview_ratio,
-        )
+        if self._preview_cache.get("state") == (quality, values):
+            return
 
-    @staticmethod
-    def _preview_copy(image: QImage) -> tuple[QImage, float]:
-        longest = max(image.width(), image.height())
-        if longest <= PREVIEW_LONGEST:
-            return image, 1.0
-        scale = PREVIEW_LONGEST / longest
-        preview = image.scaled(
-            max(1, round(image.width() * scale)),
-            max(1, round(image.height() * scale)),
+        source, ratio = self._preview_source(quality)
+        result = adjust_colors(source, *values)
+        self._preview_cache["state"] = (quality, values)
+        self._canvas.set_image(result, reset_view=False, pixel_ratio=ratio)
+
+    def _preview_source(self, quality: str) -> tuple[QImage, float]:
+        """A copy of the document scaled for ``quality``, plus its pixel ratio."""
+        document = self._document.image
+        longest = max(document.width(), document.height())
+        target = PREVIEW_COARSE if quality == "coarse" else self._fine_preview_longest()
+        target = min(target, longest)
+        if target >= longest:
+            return document, 1.0
+
+        cached = self._preview_cache.get(quality)
+        if cached is not None and cached[0] == target:
+            return cached[1], cached[2]
+
+        scale = target / longest
+        preview = document.scaled(
+            max(1, round(document.width() * scale)),
+            max(1, round(document.height() * scale)),
             Qt.AspectRatioMode.IgnoreAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
-        return preview, image.width() / preview.width()
+        # Device pixel ratio maps preview pixels onto document pixels, so the
+        # canvas keeps its zoom, pan and 100% semantics.
+        ratio = preview.width() / document.width()
+        self._preview_cache[quality] = (target, preview, ratio)
+        return preview, ratio
+
+    def _fine_preview_longest(self) -> int:
+        """Sharpen the still preview enough for the current zoom level."""
+        viewport = self._canvas.viewport().size()
+        zoom = max(1.0, self._canvas.zoom_factor)
+        visible = max(viewport.width(), viewport.height()) * zoom
+        return min(PREVIEW_FINE_MAX, max(PREVIEW_FINE, round(visible * 2.0)))
 
     def _toggle_histogram(self, checked: bool) -> None:
         self._canvas.set_histogram_visible(checked)
@@ -898,10 +943,16 @@ class MainWindow(QMainWindow):
             enable_dark_title_bar(self)
         super().showEvent(event)
 
+    def _cancel_adjust_dialog(self) -> None:
+        """Drop a live colour adjustment without committing it."""
+        if self._adjust_dialog is not None:
+            self._adjust_dialog.reject()
+
     def closeEvent(self, event: QCloseEvent) -> None:
         if not self._confirm_discard():
             event.ignore()
             return
+        self._cancel_adjust_dialog()
         self._save_window_state()
         super().closeEvent(event)
 
