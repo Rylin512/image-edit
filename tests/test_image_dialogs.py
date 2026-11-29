@@ -1,0 +1,32 @@
+from __future__ import annotations
+
+from PySide6.QtCore import QSize
+
+from app.ui.image_dialogs import AdjustDialog, ResizeDialog
+
+
+def test_resize_dialog_links_both_spin_boxes(qapp) -> None:
+    dialog = ResizeDialog(QSize(400, 200))
+
+    dialog._width.setValue(200)
+
+    assert dialog.target_size == QSize(200, 100)
+
+
+def test_resize_dialog_can_unlock_the_ratio(qapp) -> None:
+    dialog = ResizeDialog(QSize(400, 200))
+    dialog._lock.setChecked(False)
+
+    dialog._width.setValue(300)
+
+    assert dialog.target_size == QSize(300, 200)
+
+
+def test_adjust_dialog_resets_to_neutral(qapp) -> None:
+    dialog = AdjustDialog()
+    dialog._brightness.setValue(40)
+    dialog._contrast.setValue(-30)
+
+    dialog._reset()
+
+    assert (dialog.brightness, dialog.contrast) == (0, 0)

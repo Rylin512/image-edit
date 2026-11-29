@@ -1,0 +1,158 @@
+"""Small modal dialogs for resizing and the colour adjustments.
+
+Both dialogs only collect parameters. The image work stays in
+:mod:`app.core.image_ops` so it remains testable without a widget.
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSlider,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+# Keeps a typo from asking Qt to allocate a multi-gigabyte image buffer.
+MAX_DIMENSION = 20000
+DIALOG_WIDTH = 340
+
+
+def _buttons(dialog: QDialog) -> QDialogButtonBox:
+    box = QDialogButtonBox(
+        QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
+        dialog,
+    )
+    box.button(QDialogButtonBox.StandardButton.Ok).setText("确定")
+    box.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
+    box.accepted.connect(dialog.accept)
+    box.rejected.connect(dialog.reject)
+    return box
+
+
+class ResizeDialog(QDialog):
+    """Ask for a target pixel size, optionally locked to the current ratio."""
+
+    def __init__(self, size: QSize, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("调整尺寸")
+        self.setMinimumWidth(DIALOG_WIDTH)
+        self._source = QSize(size)
+        self._syncing = False
+
+        hint = QLabel(f"当前尺寸 {size.width()} × {size.height()} 像素", self)
+
+        self._width = self._spin_box(size.width())
+        self._height = self._spin_box(size.height())
+        self._lock = QCheckBox("保持宽高比", self)
+        self._lock.setChecked(True)
+
+        form = QFormLayout()
+        form.addRow("宽度", self._width)
+        form.addRow("高度", self._height)
+        form.addRow("", self._lock)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(hint)
+        layout.addLayout(form)
+        layout.addWidget(_buttons(self))
+
+        self._width.valueChanged.connect(self._on_width_changed)
+        self._height.valueChanged.connect(self._on_height_changed)
+
+    @property
+    def target_size(self) -> QSize:
+        return QSize(self._width.value(), self._height.value())
+
+    def _spin_box(self, value: int) -> QSpinBox:
+        box = QSpinBox(self)
+        box.setRange(1, MAX_DIMENSION)
+        box.setSuffix(" px")
+        box.setValue(value)
+        box.setAlignment(Qt.AlignmentFlag.AlignRight)
+        return box
+
+    def _on_width_changed(self, width: int) -> None:
+        self._link(
+            width,
+            source=self._source.width(),
+            other=self._source.height(),
+            target=self._height,
+        )
+
+    def _on_height_changed(self, height: int) -> None:
+        self._link(
+            height,
+            source=self._source.height(),
+            other=self._source.width(),
+            target=self._width,
+        )
+
+    def _link(self, value: int, *, source: int, other: int, target: QSpinBox) -> None:
+        """Derive the other side from the source ratio while the lock is on."""
+        if self._syncing or not self._lock.isChecked() or source <= 0:
+            return
+        self._syncing = True
+        target.setValue(max(1, min(MAX_DIMENSION, round(value * other / source))))
+        self._syncing = False
+
+
+class AdjustDialog(QDialog):
+    """Collect a brightness / contrast pair in the -100..100 range."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("亮度 / 对比度")
+        self.setMinimumWidth(DIALOG_WIDTH)
+
+        form = QFormLayout()
+        self._brightness = self._add_row(form, "亮度")
+        self._contrast = self._add_row(form, "对比度")
+
+        reset = QPushButton("重置", self)
+        reset.clicked.connect(self._reset)
+        actions = QHBoxLayout()
+        actions.addWidget(reset)
+        actions.addStretch(1)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addLayout(actions)
+        layout.addWidget(_buttons(self))
+
+    @property
+    def brightness(self) -> int:
+        return self._brightness.value()
+
+    @property
+    def contrast(self) -> int:
+        return self._contrast.value()
+
+    def _add_row(self, form: QFormLayout, title: str) -> QSlider:
+        slider = QSlider(Qt.Orientation.Horizontal, self)
+        slider.setRange(-100, 100)
+        slider.setValue(0)
+        slider.setAccessibleName(title)
+
+        value = QLabel("0", self)
+        value.setMinimumWidth(34)
+        value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        slider.valueChanged.connect(lambda current, label=value: label.setText(str(current)))
+
+        row = QHBoxLayout()
+        row.addWidget(slider, 1)
+        row.addWidget(value)
+        form.addRow(title, row)
+        return slider
+
+    def _reset(self) -> None:
+        self._brightness.setValue(0)
+        self._contrast.setValue(0)

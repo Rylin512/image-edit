@@ -1,7 +1,7 @@
 # image-edit
 
 [![CI](https://github.com/Rylin512/image-edit/actions/workflows/ci.yml/badge.svg)](https://github.com/Rylin512/image-edit/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.2.0-5b8cff)
+![Version](https://img.shields.io/badge/version-0.3.0-5b8cff)
 ![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)
 ![PySide6](https://img.shields.io/badge/PySide6-6.7%2B-41CD52?logo=qt&logoColor=white)
 ![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?logo=windows&logoColor=white)
@@ -46,6 +46,11 @@ image-edit 把「读图 → 编辑 → 保存」做成一个可直接交付的�
 | 打开与拖放 | 文件对话框或拖入窗口打开；支持 PNG、JPEG、BMP、WebP、GIF、TIFF |
 | 平滑画布 | 滚轮以光标为锚点缓动缩放（1%–3200%），左键或中键拖拽平移，支持适应窗口与 100% |
 | 旋转与镜像 | 左右 90°、180°、水平/垂直镜像；90° 整数倍变换不重采样像素 |
+| 调整尺寸 | 按像素修改宽高，可锁定比例，平滑重采样 |
+| 调色 | 灰度、反色，以及 -100..100 的亮度/对比度 |
+| 降噪 | 均值、高斯、中值三种 3×3 模式，全部走 Qt 合成，不占用 Python 逐像素循环 |
+| 均衡化 | 按累计直方图拉伸色调，低对比照片一键改善 |
+| 直方图 | 右上角 RGB 分布浮层，随图片实时更新 |
 | 裁剪 | 自由裁剪与 7 种常用比例；拖动新建、八向控制点缩放、方向键微调、尺寸角标实时显示 |
 | 撤销/重做 | 所有编辑进入同一个 `QUndoStack`，最多 20 步；每步只保留「操作前」快照 |
 | 方向校正 | 读取时按 EXIF 方向自动旋正，避免手机照片横置 |
@@ -147,8 +152,9 @@ python -m app
 
 1. 按 `Ctrl+O` 打开图片，或把图片拖进窗口；
 2. 滚轮缩放、左键拖动平移；`Ctrl+0` 适应窗口，`Ctrl+1` 回到 100%；
-3. 通过「图像」菜单旋转、镜像或裁剪；
-4. `Ctrl+S` 保存，`Ctrl+Shift+S` 另存为。
+3. 通过「图像」菜单旋转、镜像或裁剪，也可以调整尺寸、亮度/对比度、灰度与反色；
+4. `Ctrl+H` 在右上角显示 RGB 直方图；
+5. `Ctrl+S` 保存，`Ctrl+Shift+S` 另存为。
 
 ## 使用说明
 
@@ -175,6 +181,11 @@ python -m app
 | 向左、向右旋转 90° | `Ctrl+Alt+L` / `Ctrl+Alt+R` |
 | 水平、垂直镜像 | `Ctrl+Alt+H` / `Ctrl+Alt+V` |
 | 自由裁剪 | `C` |
+| 调整尺寸 | `Ctrl+R` |
+| 亮度 / 对比度 | `Ctrl+L` |
+| 灰度 / 反色 | `Ctrl+G` / `Ctrl+I` |
+| 均衡化 | `Ctrl+E` |
+| 显示直方图 | `Ctrl+H` |
 | 放大 / 缩小 | `Ctrl++` / `Ctrl+-` |
 | 实际大小 / 适应窗口 | `Ctrl+1` / `Ctrl+0` |
 
@@ -184,6 +195,13 @@ python -m app
 
 - **旋转**：向左/向右 90° 与 180°；使用 90° 整数倍变换，不重采样像素。
 - **镜像**：水平、垂直翻转。
+- **调整尺寸**：`图像 → 调整尺寸`（`Ctrl+R`）按像素输入目标宽高，默认锁定宽高比，使用平滑重采样；尺寸未变化时不做任何操作。
+- **调色**：灰度（`Ctrl+G`）与反色（`Ctrl+I`）直接应用；亮度/对比度（`Ctrl+L`）在 -100..100 范围内调整，两者都为 0 时视为未修改。
+- **降噪**：`图像 → 降噪` 子菜单提供均值、高斯、中值三种 3×3 模式。
+  - 均值与高斯都用「查找表预除 + `CompositionMode_Plus` 精确相加」实现完全部可分离卷积，12 MP 图分别约 0.12 s 与 0.36 s；
+  - 中值用 `Darken`/`Lighten` 合成出逐通道的 min/max，再按 3×3 中值网络精确求解（分带处理以控制峰值内存），12 MP 约 1.6 s。
+- **均衡化**：`图像 → 均衡化`（`Ctrl+E`）对每个通道各用一条累计直方图曲线，中性灰不会偏色；查找表通过跨步字节切片应用，12 MP 约 60 ms。
+- **直方图**：`视图 → 直方图`（`Ctrl+H`）在画布右上角显示 RGB 分布浮层，随图片和每次编辑实时更新，开关状态会被记住。
 - **裁剪**：`图像 → 裁剪` 子菜单集中放「自由裁剪」与常用比例（1:1、4:3、3:4、3:2、2:3、16:9、9:16）；工具栏上自由裁剪按钮右侧有单独的比例下拉按钮。
 - **裁剪交互**：进入裁剪会自动适应窗口并显示覆盖层。自由裁剪的初始选区为整张图，比例裁剪的初始选区为居中的最大合规矩形。
   - 在选区内拖动可移动，拖动控制点可缩放；在空白处拖动可新建选区；
@@ -203,11 +221,14 @@ image-edit/
 │   ├── core/
 │   │   ├── document.py      # ImageDocument：图片、路径、脏标记、原子保存、EXIF 方向
 │   │   ├── commands.py      # QUndoStack 图像操作封装
-│   │   └── image_ops.py     # 纯函数：旋转 / 镜像 / 裁剪
+│   │   ├── filters.py       # 降噪：均值 / 高斯 / 中值（Qt 合成，无 Python 逐像素循环）
+│   │   └── image_ops.py     # 纯函数：旋转 / 镜像 / 裁剪 / 尺寸 / 调色 / 均衡化 / 直方图
 │   ├── ui/
 │   │   ├── main_window.py   # 菜单、工具栏、状态栏、文件读写、窗口状态
 │   │   ├── canvas.py        # QGraphicsView 画布：缩放、平移、动画、坐标、裁剪模式
 │   │   ├── crop.py          # 裁剪覆盖层：选区、控制点、比例锁定、应用/取消
+│   │   ├── histogram.py     # 右上角 RGB 直方图浮层（QPainter 自绘）
+│   │   ├── image_dialogs.py # 调整尺寸、亮度/对比度对话框
 │   │   ├── actions.py       # ActionRegistry：声明式动作与菜单注册
 │   │   ├── icons.py         # QPainter 绘制的多倍率线性图标
 │   │   └── theme.py         # 深色主题、QSS、Windows 深色标题栏
@@ -216,7 +237,7 @@ image-edit/
 │   │   ├── logging.py       # 1 MB × 3 滚动日志
 │   │   └── paths.py         # 应用数据目录、PyInstaller 资源路径
 │   └── resources/           # icon.png / icon.ico
-├── tests/                   # 64 个测试：文档、命令、图像操作、裁剪、画布、主窗口、启动
+├── tests/                   # 97 个测试：文档、命令、图像操作、降噪、裁剪、画布、主窗口、启动
 ├── scripts/
 │   ├── launch.py            # run.bat 的引导：虚拟环境、依赖哈希、启动
 │   └── make_icon.py         # 生成 PNG 与多尺寸 ICO
