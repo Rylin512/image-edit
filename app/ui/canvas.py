@@ -21,6 +21,7 @@ from PySide6.QtCore import (
     QPointF,
     QRect,
     QRectF,
+    QSizeF,
     Qt,
     QVariantAnimation,
     Signal,
@@ -148,6 +149,11 @@ class CanvasView(QGraphicsView):
         return self._zoom
 
     @property
+    def center(self) -> QPointF:
+        """Image coordinate currently shown at the viewport centre."""
+        return self._center
+
+    @property
     def is_zooming(self) -> bool:
         return self._zoom_animation.state() == QAbstractAnimation.State.Running
 
@@ -162,6 +168,11 @@ class CanvasView(QGraphicsView):
     def current_image(self) -> QImage:
         """The pixels currently on screen (a preview may differ from the document)."""
         return self._pixmap_item.pixmap().toImage()
+
+    @property
+    def display_size(self) -> QSizeF:
+        """Logical size of the picture, which previews keep at document size."""
+        return self._pixmap_item.pixmap().deviceIndependentSize()
 
     def view_to_image(self, view_pos: QPointF | QPoint) -> QPointF:
         """Map a viewport position to image pixels, keeping sub-pixel accuracy."""

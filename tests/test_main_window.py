@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from PySide6.QtCore import QMimeData, QPoint, QPointF, QRect, Qt, QUrl
 from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QFileDialog, QMessageBox, QToolButton
 
 from app.ui.crop import CropOverlay
-from app.ui.main_window import MainWindow
+from app.ui.main_window import PREVIEW_COARSE, MainWindow
 
 
 def invert(image: QImage) -> QImage:
@@ -406,25 +407,79 @@ def test_colour_values_apply_as_one_undo_step(window: MainWindow, sample_image_p
     assert window.document.image.pixelColor(0, 0).getRgb() == before
 
 
-def test_preview_copy_downscales_large_images() -> None:
+def test_preview_source_scales_large_images(window: MainWindow) -> None:
     image = QImage(4000, 3000, QImage.Format.Format_RGB32)
     image.fill(QColor("#336699"))
+    window.document.replace_image(image, modified=False)
 
-    preview, ratio = MainWindow._preview_copy(image)
+    preview, ratio = window._preview_source("coarse")
 
-    assert preview.width() == 1400
-    assert preview.height() == 1050
-    assert ratio == 4000 / 1400
+    assert preview.width() == PREVIEW_COARSE
+    assert preview.height() == round(3000 * PREVIEW_COARSE / 4000)
+    # The device pixel ratio maps preview pixels onto document pixels.
+    assert ratio == pytest.approx(PREVIEW_COARSE / 4000)
 
 
-def test_preview_copy_keeps_small_images_as_they_are() -> None:
+def test_preview_source_keeps_small_images_as_they_are(window: MainWindow) -> None:
     image = QImage(800, 600, QImage.Format.Format_RGB32)
     image.fill(QColor("#336699"))
+    window.document.replace_image(image, modified=False)
 
-    preview, ratio = MainWindow._preview_copy(image)
+    preview, ratio = window._preview_source("coarse")
 
     assert preview is image
     assert ratio == 1.0
+
+
+def test_preview_keeps_the_zoom_level(window: MainWindow, sample_image_path: Path) -> None:
+    assert window.load_path(sample_image_path)
+    window.resize(900, 700)
+    window.show()
+    window.canvas.zoom_in()
+    window.canvas.finish_animations()
+    zoom = window.canvas.zoom_factor
+    centre = window.canvas.center
+
+    window._adjust_colors()
+    window._adjust_dialog._saturation.setValue(60)
+    window._render_preview("coarse")
+
+    assert window.canvas.zoom_factor == pytest.approx(zoom)
+    assert window.canvas.center == centre
+    window._cancel_adjust_dialog()
+
+
+def test_adjust_dialog_is_modeless(window: MainWindow, sample_image_path: Path) -> None:
+    assert window.load_path(sample_image_path)
+
+    window._adjust_colors()
+
+    assert window._adjust_dialog is not None
+    assert not window._adjust_dialog.isModal()
+    window._cancel_adjust_dialog()
+
+
+def test_preview_keeps_zoom_and_document_size_for_large_images(
+    window: MainWindow,
+) -> None:
+    image = QImage(4000, 3000, QImage.Format.Format_RGB32)
+    image.fill(QColor("#336699"))
+    window.document.replace_image(image, modified=False)
+    window.resize(900, 700)
+    window.show()
+    window.canvas.set_image(image, reset_view=True)
+    window.canvas.zoom_in()
+    window.canvas.finish_animations()
+    zoom = window.canvas.zoom_factor
+
+    window._adjust_colors()
+    window._adjust_dialog._saturation.setValue(40)
+    window._render_preview("coarse")
+
+    # A downscaled preview must still occupy the document's logical size.
+    assert window.canvas.display_size.toSize() == image.size()
+    assert window.canvas.zoom_factor == pytest.approx(zoom)
+    window._cancel_adjust_dialog()
 
 
 def test_slider_changes_preview_the_canvas_only(
@@ -432,19 +487,35 @@ def test_slider_changes_preview_the_canvas_only(
 ) -> None:
     assert window.load_path(sample_image_path)
     original = window.document.image
-    window._preview_source, window._preview_ratio = window._preview_copy(original)
 
-    window._on_adjust_changed(30, 0, 0, 0)
-    window._render_preview()
+    window._adjust_colors()
+    window._adjust_dialog._brightness.setValue(30)
+    window._render_preview("coarse")
 
     preview = window.canvas.current_image()
     assert preview.pixelColor(0, 0).getRgb() != original.pixelColor(0, 0).getRgb()
     assert not window.document.is_modified
 
-    window._preview_source = None
-    window._canvas.set_image(original, reset_view=False)
+    window._cancel_adjust_dialog()
 
     assert (
         window.canvas.current_image().pixelColor(0, 0).getRgb()
         == original.pixelColor(0, 0).getRgb()
     )
+
+
+def test_accepting_the_dialog_commits_one_step(window: MainWindow, sample_image_path: Path) -> None:
+    assert window.load_path(sample_image_path)
+    before = window.document.image.pixelColor(0, 0).getRgb()
+    depth = window.undo_stack.count()
+
+    window._adjust_colors()
+    window._adjust_dialog._saturation.setValue(50)
+    window._adjust_dialog.accept()
+
+    assert window.undo_stack.count() == depth + 1
+    assert window.document.image.pixelColor(0, 0).getRgb() != before
+
+    window.undo_stack.undo()
+
+    assert window.document.image.pixelColor(0, 0).getRgb() == before
