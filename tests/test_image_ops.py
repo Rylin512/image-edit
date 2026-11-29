@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor, QImage
 from app.core.image_ops import (
     adjust_brightness_contrast,
     crop_image,
+    equalize,
     flip_horizontal,
     flip_vertical,
     histogram,
@@ -192,3 +193,46 @@ def test_histogram_samples_large_images() -> None:
     red, green, blue = histogram(image, sample_size=100)
 
     assert sum(red) == sum(green) == sum(blue) == 100
+
+
+def test_equalize_stretches_a_narrow_range() -> None:
+    image = QImage(2, 1, QImage.Format.Format_RGB32)
+    image.setPixelColor(0, 0, QColor(40, 40, 40))
+    image.setPixelColor(1, 0, QColor(60, 60, 60))
+
+    result = equalize(image)
+
+    assert result.pixelColor(0, 0).red() == 0
+    assert result.pixelColor(1, 0).red() == 255
+
+
+def test_equalize_leaves_a_flat_image_alone() -> None:
+    image = QImage(4, 4, QImage.Format.Format_RGB32)
+    image.fill(QColor(60, 60, 60))
+
+    result = equalize(image)
+
+    assert result.pixelColor(0, 0).getRgb() == (60, 60, 60, 255)
+
+
+def test_equalize_keeps_neutral_greys_neutral() -> None:
+    image = QImage(3, 1, QImage.Format.Format_RGB32)
+    for index, level in enumerate((40, 90, 200)):
+        image.setPixelColor(index, 0, QColor(level, level, level))
+
+    result = equalize(image)
+
+    for index in range(3):
+        colour = result.pixelColor(index, 0)
+        assert colour.red() == colour.green() == colour.blue()
+
+
+def test_equalize_keeps_the_alpha_channel() -> None:
+    image = QImage(2, 1, QImage.Format.Format_ARGB32)
+    image.setPixelColor(0, 0, QColor(40, 40, 40, 128))
+    image.setPixelColor(1, 0, QColor(60, 60, 60, 64))
+
+    result = equalize(image)
+
+    assert result.pixelColor(0, 0).alpha() == 128
+    assert result.pixelColor(1, 0).alpha() == 64

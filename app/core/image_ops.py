@@ -99,7 +99,7 @@ def to_grayscale(image: QImage) -> QImage:
         return gray
 
     result = gray.convertToFormat(QImage.Format.Format_ARGB32)
-    _apply_alpha(result, image)
+    apply_alpha(result, image)
     return result
 
 
@@ -147,11 +147,11 @@ def adjust_brightness_contrast(image: QImage, brightness: int = 0, contrast: int
         return patched
 
     result = patched.convertToFormat(QImage.Format.Format_ARGB32)
-    _apply_alpha(result, image)
+    apply_alpha(result, image)
     return result
 
 
-def _apply_alpha(target: QImage, source: QImage) -> None:
+def apply_alpha(target: QImage, source: QImage) -> None:
     """Copy ``source``'s alpha channel onto ``target``, leaving colours alone."""
     painter = QPainter(target)
     painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
@@ -187,3 +187,56 @@ def histogram(image: QImage, sample_size: int = 256) -> tuple[list[int], list[in
             counts[value] += 1
         channels.append(counts)
     return channels[0], channels[1], channels[2]
+
+
+def _equalize_lut(counts: list[int]) -> bytes:
+    """Map a channel histogram onto the full 0..255 range."""
+    total = sum(counts)
+    if total == 0:
+        return bytes(range(256))
+
+    cumulative: list[int] = []
+    running = 0
+    for count in counts:
+        running += count
+        cumulative.append(running)
+
+    floor = cumulative[next(value for value, count in enumerate(counts) if count)]
+    span = total - floor
+    if span <= 0:
+        return bytes(range(256))
+    return bytes(min(255, max(0, round((value - floor) * 255 / span))) for value in cumulative)
+
+
+def equalize(image: QImage) -> QImage:
+    """Stretch each channel with its own cumulative histogram.
+
+    Working per channel keeps neutral greys neutral: a shared curve would
+    amplify the few units of difference between channels into a colour cast.
+    The lookup tables are applied with strided byte slices, so 12 MP costs a
+    handful of C-level copies rather than a Python pass over the pixels.
+    """
+    _require_image(image)
+    red, green, blue = histogram(image, sample_size=512)
+    luts = (_equalize_lut(blue), _equalize_lut(green), _equalize_lut(red))
+
+    work = image.convertToFormat(QImage.Format.Format_RGB32)
+    data = bytes(work.constBits())
+    patched_data = bytearray(len(data))
+    for offset, lut in zip((0, 1, 2), luts):
+        patched_data[offset::4] = data[offset::4].translate(lut)
+    patched_data[3::4] = data[3::4]
+
+    patched = QImage(
+        bytes(patched_data),
+        work.width(),
+        work.height(),
+        work.bytesPerLine(),
+        QImage.Format.Format_RGB32,
+    ).copy()
+
+    if not image.hasAlphaChannel():
+        return patched
+    result = patched.convertToFormat(QImage.Format.Format_ARGB32)
+    apply_alpha(result, image)
+    return result

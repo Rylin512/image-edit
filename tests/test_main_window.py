@@ -282,6 +282,10 @@ NEW_ACTIONS = (
     "image.adjust",
     "image.grayscale",
     "image.invert",
+    "image.denoise.mean",
+    "image.denoise.gaussian",
+    "image.denoise.median",
+    "image.equalize",
     "view.histogram",
 )
 
@@ -312,6 +316,45 @@ def test_grayscale_and_invert_are_undoable(window: MainWindow, sample_image_path
     window.actions.action("image.invert").trigger()
     inverted = window.document.image.pixelColor(0, 0)
     assert (inverted.red(), inverted.green(), inverted.blue()) == (31, 206, 206)
+
+
+def test_denoise_submenu_holds_the_three_modes(window: MainWindow) -> None:
+    labels = [
+        action.text()
+        for action in window.actions.menu("image.denoise").actions()
+        if not action.isSeparator()
+    ]
+
+    assert labels == ["均值降噪", "高斯降噪", "中值降噪"]
+
+
+def test_median_denoise_removes_a_speck_and_is_undoable(window: MainWindow, tmp_path: Path) -> None:
+    image = QImage(9, 9, QImage.Format.Format_RGB32)
+    image.fill(QColor(80, 80, 80))
+    image.setPixelColor(4, 4, QColor(255, 255, 255))
+    source = tmp_path / "speck.png"
+    assert image.save(str(source))
+    assert window.load_path(source)
+
+    window.actions.action("image.denoise.median").trigger()
+
+    assert window.document.image.pixelColor(4, 4).getRgb()[:3] == (80, 80, 80)
+    assert window.document.is_modified
+    window.undo_stack.undo()
+    assert window.document.image.pixelColor(4, 4).getRgb()[:3] == (255, 255, 255)
+
+
+def test_equalize_action_brightens_a_flat_photo(window: MainWindow, tmp_path: Path) -> None:
+    image = QImage(8, 8, QImage.Format.Format_RGB32)
+    image.fill(QColor(30, 30, 30))
+    image.setPixelColor(0, 0, QColor(200, 200, 200))
+    source = tmp_path / "dark.png"
+    assert image.save(str(source))
+    assert window.load_path(source)
+
+    window.actions.action("image.equalize").trigger()
+
+    assert window.document.image.pixelColor(0, 0).red() == 255
 
 
 def test_histogram_toggle_shows_the_overlay_in_the_top_right(

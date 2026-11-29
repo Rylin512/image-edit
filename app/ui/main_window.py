@@ -30,9 +30,11 @@ from PySide6.QtWidgets import (
 from app import __version__
 from app.core.commands import ImageOperationCommand, apply_image_operation
 from app.core.document import ImageDocument
+from app.core.filters import box_blur, gaussian_blur, median_blur
 from app.core.image_ops import (
     adjust_brightness_contrast,
     crop_image,
+    equalize,
     flip_horizontal,
     flip_vertical,
     invert_colors,
@@ -386,6 +388,31 @@ class MainWindow(QMainWindow):
             shortcut="Ctrl+I",
             status_tip="反转图像颜色",
         )
+        registry.create(
+            "image.denoise.mean",
+            "均值降噪",
+            slot=lambda: self._apply_filter("均值降噪", box_blur),
+            status_tip="用 3×3 均值邻域抑制噪点",
+        )
+        registry.create(
+            "image.denoise.gaussian",
+            "高斯降噪",
+            slot=lambda: self._apply_filter("高斯降噪", gaussian_blur),
+            status_tip="用近似高斯核抑制噪点",
+        )
+        registry.create(
+            "image.denoise.median",
+            "中值降噪",
+            slot=lambda: self._apply_filter("中值降噪", median_blur),
+            status_tip="用 3×3 中值去除椒盐噪点",
+        )
+        registry.create(
+            "image.equalize",
+            "均衡化(&E)",
+            slot=lambda: self._apply_transform("均衡化", equalize),
+            shortcut="Ctrl+E",
+            status_tip="拉伸直方图以增强对比",
+        )
 
         registry.create(
             "view.zoom_in",
@@ -467,6 +494,15 @@ class MainWindow(QMainWindow):
         registry.add("image", "image.resize", "image.adjust")
         registry.add_separator("image")
         registry.add("image", "image.grayscale", "image.invert")
+        registry.add_separator("image")
+        registry.create_submenu("image.denoise", "降噪", image_menu)
+        registry.add(
+            "image.denoise",
+            "image.denoise.mean",
+            "image.denoise.gaussian",
+            "image.denoise.median",
+        )
+        registry.add("image", "image.equalize")
 
         registry.create_menu("view", "视图(&V)", menubar)
         registry.add("view", "view.zoom_in", "view.zoom_out")
@@ -598,6 +634,17 @@ class MainWindow(QMainWindow):
         if self.apply_operation(text, operation) is not None:
             self.statusBar().showMessage(f"{text}完成", 2500)
 
+    def _apply_filter(self, text: str, operation: Callable[[QImage], QImage]) -> None:
+        """Run a heavier filter, keeping the wait cursor up while it works."""
+        if self._document.is_empty:
+            self.statusBar().showMessage("请先打开一张图片", 3000)
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            self._apply_transform(text, operation)
+        finally:
+            QApplication.restoreOverrideCursor()
+
     def _begin_crop(self, aspect_ratio: float | None) -> None:
         if self._document.is_empty:
             self.statusBar().showMessage("请先打开一张图片", 3000)
@@ -715,6 +762,10 @@ class MainWindow(QMainWindow):
             "image.adjust",
             "image.grayscale",
             "image.invert",
+            "image.denoise.mean",
+            "image.denoise.gaussian",
+            "image.denoise.median",
+            "image.equalize",
             "view.zoom_in",
             "view.zoom_out",
             "view.actual_size",
