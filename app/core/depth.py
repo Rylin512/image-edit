@@ -20,17 +20,15 @@ _DEEP_FORMATS = frozenset(
         QImage.Format.Format_RGBA64,
         QImage.Format.Format_RGBA64_Premultiplied,
         QImage.Format.Format_RGBX64,
-        QImage.Format.Format_RGBX64_Premultiplied,
-        QImage.Format.Format_RGBA32F,
-        QImage.Format.Format_RGBA32FPx4,
-        QImage.Format.Format_RGBA32FPx4_Premultiplied,
         QImage.Format.Format_Grayscale16,
     }
 )
 
 
 def is_deep(image: QImage) -> bool:
-    return image.format() in _DEEP_FORMATS
+    # 16-bit greyscale reports depth 16, while all 64/128-bit formats report
+    # more than 32; this avoids naming enums that differ between Qt builds.
+    return image.format() in _DEEP_FORMATS or image.depth() > 32
 
 
 def bit_depth(image: QImage) -> int:

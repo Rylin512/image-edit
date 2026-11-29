@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 import traceback
 
@@ -52,6 +53,10 @@ def install_exception_hook() -> None:
         )
         detail = "".join(traceback.format_exception(exc_type, exc, tb))
         log_file = app_data_dir() / "logs" / "app.log"
+        if os.environ.get("IMAGE_EDIT_SMOKE_TEST") == "1":
+            # Packaging smoke tests must fail fast instead of showing a modal
+            # dialog that would hang until the CI job times out.
+            return
         QMessageBox.critical(
             None,
             "程序错误",
