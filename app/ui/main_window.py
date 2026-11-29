@@ -477,6 +477,15 @@ class MainWindow(QMainWindow):
         # "toggled" so a restored or programmatic setChecked() also updates the
         # overlay; "triggered" would only fire on real user clicks.
         histogram.toggled.connect(self._toggle_histogram)
+
+        gpu = registry.create(
+            "view.opengl",
+            "硬件加速显示 (OpenGL)",
+            status_tip="用 GPU 合成画布；驱动不支持时自动回退软件渲染",
+            checkable=True,
+        )
+        gpu.toggled.connect(self._toggle_gpu_view)
+
         registry.create(
             "help.about",
             "关于 Image Edit",
@@ -528,6 +537,8 @@ class MainWindow(QMainWindow):
         registry.add("view", "view.actual_size", "view.fit")
         registry.add_separator("view")
         registry.add("view", "view.histogram")
+        registry.add_separator("view")
+        registry.add("view", "view.opengl")
 
         registry.create_menu("help", "帮助(&H)", menubar)
         registry.add("help", "help.about")
@@ -794,23 +805,29 @@ class MainWindow(QMainWindow):
         if self._preview_cache.get("state") == (quality, values):
             return
 
-        source, ratio = self._preview_source(quality)
+        source = self._preview_source(quality)
         result = adjust_colors(source, *values)
         self._preview_cache["state"] = (quality, values)
-        self._canvas.set_image(result, reset_view=False, pixel_ratio=ratio)
+        # The canvas derives the pixel ratio from the document size, so the
+        # preview can never change the zoom or the logical picture size.
+        self._canvas.set_image(
+            result,
+            reset_view=False,
+            document_size=self._document.image.size(),
+        )
 
-    def _preview_source(self, quality: str) -> tuple[QImage, float]:
-        """A copy of the document scaled for ``quality``, plus its pixel ratio."""
+    def _preview_source(self, quality: str) -> QImage:
+        """A copy of the document scaled down for ``quality``."""
         document = self._document.image
         longest = max(document.width(), document.height())
         target = PREVIEW_COARSE if quality == "coarse" else self._fine_preview_longest()
         target = min(target, longest)
         if target >= longest:
-            return document, 1.0
+            return document
 
         cached = self._preview_cache.get(quality)
         if cached is not None and cached[0] == target:
-            return cached[1], cached[2]
+            return cached[1]
 
         scale = target / longest
         preview = document.scaled(
@@ -819,11 +836,8 @@ class MainWindow(QMainWindow):
             Qt.AspectRatioMode.IgnoreAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
-        # Device pixel ratio maps preview pixels onto document pixels, so the
-        # canvas keeps its zoom, pan and 100% semantics.
-        ratio = preview.width() / document.width()
-        self._preview_cache[quality] = (target, preview, ratio)
-        return preview, ratio
+        self._preview_cache[quality] = (target, preview)
+        return preview
 
     def _fine_preview_longest(self) -> int:
         """Sharpen the still preview enough for the current zoom level."""
@@ -836,6 +850,23 @@ class MainWindow(QMainWindow):
         self._canvas.set_histogram_visible(checked)
         if checked and not self._document.is_empty:
             self._canvas.update_histogram(self._document.image)
+
+    def _toggle_gpu_view(self, checked: bool) -> None:
+        """Switch the canvas to an OpenGL viewport, falling back when unusable."""
+        if self._canvas.set_gpu_viewport(checked):
+            self._settings.setValue("view/opengl", checked)
+            self.statusBar().showMessage(
+                "已启用 OpenGL 显示" if checked else "已恢复软件渲染",
+                4000,
+            )
+            return
+
+        action = self._actions.action("view.opengl")
+        action.blockSignals(True)
+        action.setChecked(False)
+        action.blockSignals(False)
+        self._settings.setValue("view/opengl", False)
+        self.statusBar().showMessage("当前环境不支持 OpenGL，已保持软件渲染", 5000)
 
     def _show_about(self) -> None:
         QMessageBox.about(
@@ -901,6 +932,10 @@ class MainWindow(QMainWindow):
 
         if self._settings.value("view/histogram", False, type=bool):
             self._actions.action("view.histogram").setChecked(True)
+
+        if self._settings.value("view/opengl", False, type=bool):
+            # Unsupported environments simply fall back and leave it unchecked.
+            self._actions.action("view.opengl").setChecked(True)
 
     def _save_window_state(self) -> None:
         self._settings.setValue("window/geometry", self.saveGeometry())

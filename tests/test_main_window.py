@@ -6,7 +6,7 @@ import pytest
 from PySide6.QtCore import QMimeData, QPoint, QPointF, QRect, Qt, QUrl
 from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QFileDialog, QMessageBox, QToolButton
+from PySide6.QtWidgets import QFileDialog, QMessageBox, QPushButton, QToolButton
 
 from app.ui.crop import CropOverlay
 from app.ui.main_window import PREVIEW_COARSE, MainWindow
@@ -412,12 +412,10 @@ def test_preview_source_scales_large_images(window: MainWindow) -> None:
     image.fill(QColor("#336699"))
     window.document.replace_image(image, modified=False)
 
-    preview, ratio = window._preview_source("coarse")
+    preview = window._preview_source("coarse")
 
     assert preview.width() == PREVIEW_COARSE
     assert preview.height() == round(3000 * PREVIEW_COARSE / 4000)
-    # The device pixel ratio maps preview pixels onto document pixels.
-    assert ratio == pytest.approx(PREVIEW_COARSE / 4000)
 
 
 def test_preview_source_keeps_small_images_as_they_are(window: MainWindow) -> None:
@@ -425,10 +423,9 @@ def test_preview_source_keeps_small_images_as_they_are(window: MainWindow) -> No
     image.fill(QColor("#336699"))
     window.document.replace_image(image, modified=False)
 
-    preview, ratio = window._preview_source("coarse")
+    preview = window._preview_source("coarse")
 
     assert preview is image
-    assert ratio == 1.0
 
 
 def test_preview_keeps_the_zoom_level(window: MainWindow, sample_image_path: Path) -> None:
@@ -519,3 +516,73 @@ def test_accepting_the_dialog_commits_one_step(window: MainWindow, sample_image_
     window.undo_stack.undo()
 
     assert window.document.image.pixelColor(0, 0).getRgb() == before
+
+
+def test_previews_never_change_zoom_or_picture_size_at_any_zoom(window: MainWindow) -> None:
+    """Regression guard: previews must be invisible to the camera at every zoom."""
+    image = QImage(4000, 3000, QImage.Format.Format_RGB32)
+    image.fill(QColor("#336699"))
+    window.document.replace_image(image, modified=False)
+    window.resize(900, 700)
+    window.show()
+    window.canvas.set_image(image, reset_view=True)
+    window.canvas.finish_animations()
+
+    window._adjust_colors()
+    dialog = window._adjust_dialog
+    try:
+        for zoom_step in range(4):
+            zoom = window.canvas.zoom_factor
+            centre = window.canvas.center
+            for values in ((20, 0, 0, 0), (0, 0, 60, 0), (10, 15, 40, 40)):
+                dialog._brightness.setValue(values[0])
+                dialog._contrast.setValue(values[1])
+                dialog._saturation.setValue(values[2])
+                dialog._vibrance.setValue(values[3])
+                window._render_preview("coarse")
+                window._render_preview("fine")
+
+                assert window.canvas.display_size.toSize() == image.size()
+                assert window.canvas.zoom_factor == pytest.approx(zoom)
+                assert window.canvas.center == centre
+
+            window.canvas.zoom_in()
+            window.canvas.finish_animations()
+    finally:
+        window._cancel_adjust_dialog()
+
+
+def test_opengl_toggle_falls_back_to_software(window: MainWindow, sample_image_path: Path) -> None:
+    assert window.load_path(sample_image_path)
+    action = window.actions.action("view.opengl")
+    assert not action.isChecked()
+
+    action.trigger()
+
+    # Headless test platform: the request is refused and the canvas stays usable.
+    assert not action.isChecked()
+    assert window.canvas.has_image
+    assert window.canvas.current_image().size() == window.document.image.size()
+
+
+def test_gpu_viewport_is_rejected_when_unsupported(window: MainWindow) -> None:
+    assert not window.canvas.set_gpu_viewport(True)
+    assert window.canvas.set_gpu_viewport(False) is True
+
+
+def test_overlays_can_be_rebuilt(window: MainWindow, sample_image_path: Path) -> None:
+    assert window.load_path(sample_image_path)
+
+    window.canvas._create_overlays()
+
+    assert window.canvas.findChild(QPushButton, "empty_open_button") is not None
+
+
+def test_opengl_setting_falls_back_to_software(settings, qapp) -> None:
+    settings.setValue("view/opengl", True)
+    window = MainWindow(settings=settings)
+    try:
+        assert not window.actions.action("view.opengl").isChecked()
+    finally:
+        window.document.set_modified(False)
+        window.close()
