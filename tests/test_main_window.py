@@ -388,3 +388,63 @@ def test_histogram_can_be_pre_enabled_from_settings(settings, qapp) -> None:
     finally:
         window.document.set_modified(False)
         window.close()
+
+
+def test_colour_values_apply_as_one_undo_step(window: MainWindow, sample_image_path: Path) -> None:
+    assert window.load_path(sample_image_path)
+    before = window.document.image.pixelColor(0, 0).getRgb()
+    depth = window.undo_stack.count()
+
+    window._apply_color_values((20, 0, 40, 30))
+
+    assert window.undo_stack.count() == depth + 1
+    assert window.document.image.pixelColor(0, 0).getRgb() != before
+    assert window.document.is_modified
+
+    window.undo_stack.undo()
+
+    assert window.document.image.pixelColor(0, 0).getRgb() == before
+
+
+def test_preview_copy_downscales_large_images() -> None:
+    image = QImage(4000, 3000, QImage.Format.Format_RGB32)
+    image.fill(QColor("#336699"))
+
+    preview, ratio = MainWindow._preview_copy(image)
+
+    assert preview.width() == 1400
+    assert preview.height() == 1050
+    assert ratio == 4000 / 1400
+
+
+def test_preview_copy_keeps_small_images_as_they_are() -> None:
+    image = QImage(800, 600, QImage.Format.Format_RGB32)
+    image.fill(QColor("#336699"))
+
+    preview, ratio = MainWindow._preview_copy(image)
+
+    assert preview is image
+    assert ratio == 1.0
+
+
+def test_slider_changes_preview_the_canvas_only(
+    window: MainWindow, sample_image_path: Path
+) -> None:
+    assert window.load_path(sample_image_path)
+    original = window.document.image
+    window._preview_source, window._preview_ratio = window._preview_copy(original)
+
+    window._on_adjust_changed(30, 0, 0, 0)
+    window._render_preview()
+
+    preview = window.canvas.current_image()
+    assert preview.pixelColor(0, 0).getRgb() != original.pixelColor(0, 0).getRgb()
+    assert not window.document.is_modified
+
+    window._preview_source = None
+    window._canvas.set_image(original, reset_view=False)
+
+    assert (
+        window.canvas.current_image().pixelColor(0, 0).getRgb()
+        == original.pixelColor(0, 0).getRgb()
+    )

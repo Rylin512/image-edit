@@ -159,6 +159,10 @@ class CanvasView(QGraphicsView):
     def is_cropping(self) -> bool:
         return self._crop_active
 
+    def current_image(self) -> QImage:
+        """The pixels currently on screen (a preview may differ from the document)."""
+        return self._pixmap_item.pixmap().toImage()
+
     def view_to_image(self, view_pos: QPointF | QPoint) -> QPointF:
         """Map a viewport position to image pixels, keeping sub-pixel accuracy."""
         if self._zoom <= 0.0:
@@ -222,12 +226,15 @@ class CanvasView(QGraphicsView):
         self._zoom_animation.setCurrentTime(int(duration * max(0.0, min(1.0, fraction))))
 
     # -- image lifecycle -------------------------------------------------
-    def set_image(self, image: QImage, *, reset_view: bool = False) -> None:
+    def set_image(
+        self, image: QImage, *, reset_view: bool = False, pixel_ratio: float = 1.0
+    ) -> None:
         """Show ``image``.
 
         ``reset_view`` fits the image to the window (use it when opening a new
         file). Without it the current zoom is kept, which is what edit commands
-        want.
+        want. ``pixel_ratio`` lets a downscaled image stand in for the full one:
+        the item keeps the original bounds, so the camera does not move.
         """
         if image.isNull():
             self.clear_image()
@@ -239,12 +246,14 @@ class CanvasView(QGraphicsView):
         if pixmap.isNull():
             self.clear_image()
             return
+        if pixel_ratio != 1.0:
+            pixmap.setDevicePixelRatio(pixel_ratio)
 
         had_image = self.has_image
         self._opacity_animation.stop()
         self._pixmap_item.setOpacity(1.0)
         self._pixmap_item.setPixmap(pixmap)
-        self._scene.setSceneRect(QRectF(pixmap.rect()))
+        self._scene.setSceneRect(QRectF(QPointF(0.0, 0.0), pixmap.deviceIndependentSize()))
 
         if reset_view or not had_image or self._fit_mode or self._zoom <= 0.0:
             self._fit_now()
@@ -531,21 +540,22 @@ class CanvasView(QGraphicsView):
             return QPointF()
 
         pixmap = self._pixmap_item.pixmap()
+        size = pixmap.deviceIndependentSize()
         viewport = self.viewport().rect()
         if viewport.width() <= 0 or viewport.height() <= 0:
             return center
 
         half_width = viewport.width() / (2.0 * factor)
         half_height = viewport.height() / (2.0 * factor)
-        if pixmap.width() <= 2.0 * half_width:
-            x = pixmap.width() / 2.0
+        if size.width() <= 2.0 * half_width:
+            x = size.width() / 2.0
         else:
-            x = min(max(center.x(), half_width), pixmap.width() - half_width)
+            x = min(max(center.x(), half_width), size.width() - half_width)
 
-        if pixmap.height() <= 2.0 * half_height:
-            y = pixmap.height() / 2.0
+        if size.height() <= 2.0 * half_height:
+            y = size.height() / 2.0
         else:
-            y = min(max(center.y(), half_height), pixmap.height() - half_height)
+            y = min(max(center.y(), half_height), size.height() - half_height)
         return QPointF(x, y)
 
     def _clamp_zoom(self, factor: float) -> float:
@@ -556,14 +566,15 @@ class CanvasView(QGraphicsView):
             return None
 
         pixmap = self._pixmap_item.pixmap()
+        size = pixmap.deviceIndependentSize()
         viewport_width = self.viewport().width()
         viewport_height = self.viewport().height()
         if viewport_width <= 1 or viewport_height <= 1:
             return None
 
         scale = min(
-            (viewport_width - 2) / pixmap.width(),
-            (viewport_height - 2) / pixmap.height(),
+            (viewport_width - 2) / size.width(),
+            (viewport_height - 2) / size.height(),
             1.0,
         )
         return max(scale, self.MIN_ZOOM)

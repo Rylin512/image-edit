@@ -6,6 +6,9 @@ from PySide6.QtGui import QColor, QImage
 
 from app.core.image_ops import (
     adjust_brightness_contrast,
+    adjust_colors,
+    adjust_saturation,
+    adjust_vibrance,
     crop_image,
     equalize,
     flip_horizontal,
@@ -233,6 +236,121 @@ def test_equalize_keeps_the_alpha_channel() -> None:
     image.setPixelColor(1, 0, QColor(60, 60, 60, 64))
 
     result = equalize(image)
+
+    assert result.pixelColor(0, 0).alpha() == 128
+    assert result.pixelColor(1, 0).alpha() == 64
+
+
+def make_colour_image() -> QImage:
+    """Six colours with different saturation levels."""
+    image = QImage(3, 2, QImage.Format.Format_RGB32)
+    for index, colour in enumerate(
+        ("#c83232", "#96b4dc", "#3c8c50", "#f0d2a0", "#808080", "#1e1e1e")
+    ):
+        image.setPixelColor(index % 3, index // 3, QColor(colour))
+    return image
+
+
+def test_saturation_matches_a_reference_blend() -> None:
+    image = make_colour_image()
+    grey = to_grayscale(image)
+
+    for amount in (-100, -40, 40, 100):
+        factor = max(0.0, 1.0 + amount / 100.0)
+        result = adjust_saturation(image, amount)
+        for y in range(image.height()):
+            for x in range(image.width()):
+                g = grey.pixelColor(x, y).getRgb()[0]
+                for channel in range(3):
+                    c = image.pixelColor(x, y).getRgb()[channel]
+                    if factor < 1.0:
+                        want = factor * c + (1.0 - factor) * g
+                    else:
+                        want = c + (factor - 1.0) * (c - g)
+                    want = min(255, max(0, round(want)))
+                    assert abs(result.pixelColor(x, y).getRgb()[channel] - want) <= 3
+
+
+def test_saturation_keeps_neutral_greys_neutral() -> None:
+    image = QImage(3, 1, QImage.Format.Format_RGB32)
+    for index, level in enumerate((40, 128, 200)):
+        image.setPixelColor(index, 0, QColor(level, level, level))
+
+    result = adjust_saturation(image, 80)
+
+    for index, level in enumerate((40, 128, 200)):
+        colour = result.pixelColor(index, 0)
+        assert abs(colour.red() - level) <= 1
+        assert colour.red() == colour.green() == colour.blue()
+
+
+def test_saturation_keeps_the_alpha_channel() -> None:
+    image = QImage(2, 1, QImage.Format.Format_ARGB32)
+    image.setPixelColor(0, 0, QColor(200, 60, 60, 128))
+    image.setPixelColor(1, 0, QColor(60, 120, 200, 64))
+
+    result = adjust_saturation(image, 50)
+
+    assert result.pixelColor(0, 0).alpha() == 128
+    assert result.pixelColor(1, 0).alpha() == 64
+
+
+def channel_delta(first: QImage, second: QImage) -> int:
+    before = first.pixelColor(0, 0).getRgb()[:3]
+    after = second.pixelColor(0, 0).getRgb()[:3]
+    return max(abs(a - b) for a, b in zip(before, after))
+
+
+def test_vibrance_protects_already_saturated_colours() -> None:
+    vivid = QImage(1, 1, QImage.Format.Format_RGB32)
+    vivid.setPixelColor(0, 0, QColor(250, 30, 30))
+    muted = QImage(1, 1, QImage.Format.Format_RGB32)
+    muted.setPixelColor(0, 0, QColor(150, 120, 100))
+
+    vivid_vibrance = channel_delta(vivid, adjust_vibrance(vivid, 60))
+    vivid_saturation = channel_delta(vivid, adjust_saturation(vivid, 60))
+    muted_vibrance = channel_delta(muted, adjust_vibrance(muted, 60))
+    muted_saturation = channel_delta(muted, adjust_saturation(muted, 60))
+
+    assert vivid_vibrance < vivid_saturation
+    assert muted_vibrance >= muted_saturation - 4
+
+
+def test_vibrance_leaves_neutral_greys_alone() -> None:
+    image = QImage(1, 1, QImage.Format.Format_RGB32)
+    image.setPixelColor(0, 0, QColor(128, 128, 128))
+
+    result = adjust_vibrance(image, 80)
+
+    assert channel_delta(image, result) <= 1
+
+
+def test_adjust_colors_is_a_no_op_at_zero() -> None:
+    image = make_colour_image()
+
+    result = adjust_colors(image)
+
+    assert result is not image
+    assert result.pixelColor(0, 0).getRgb() == image.pixelColor(0, 0).getRgb()
+
+
+def test_adjust_colors_with_only_brightness_matches_the_old_operation() -> None:
+    image = make_colour_image()
+
+    combined = adjust_colors(image, 20, -10, 0, 0)
+    direct = adjust_brightness_contrast(image, 20, -10)
+
+    for y in range(image.height()):
+        for x in range(image.width()):
+            assert combined.pixelColor(x, y).getRgb() == direct.pixelColor(x, y).getRgb()
+
+
+def test_adjust_colors_keeps_the_alpha_channel() -> None:
+    image = QImage(2, 1, QImage.Format.Format_ARGB32)
+    image.setPixelColor(0, 0, QColor(200, 60, 60, 128))
+    image.setPixelColor(1, 0, QColor(60, 120, 200, 64))
+
+    result = adjust_colors(image, 10, 5, 30, 20)
 
     assert result.pixelColor(0, 0).alpha() == 128
     assert result.pixelColor(1, 0).alpha() == 64

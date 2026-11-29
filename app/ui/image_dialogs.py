@@ -6,7 +6,7 @@ Both dialogs only collect parameters. The image work stays in
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -106,16 +106,23 @@ class ResizeDialog(QDialog):
 
 
 class AdjustDialog(QDialog):
-    """Collect a brightness / contrast pair in the -100..100 range."""
+    """Collect the four colour sliders in the -100..100 range."""
+
+    valuesChanged = Signal(int, int, int, int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("亮度 / 对比度")
+        self.setWindowTitle("亮度 / 对比度 / 饱和度")
         self.setMinimumWidth(DIALOG_WIDTH)
 
         form = QFormLayout()
         self._brightness = self._add_row(form, "亮度")
         self._contrast = self._add_row(form, "对比度")
+        self._saturation = self._add_row(form, "饱和度")
+        self._vibrance = self._add_row(form, "自然饱和度")
+
+        for slider in (self._brightness, self._contrast, self._saturation, self._vibrance):
+            slider.valueChanged.connect(self._emit_values)
 
         reset = QPushButton("重置", self)
         reset.clicked.connect(self._reset)
@@ -136,6 +143,21 @@ class AdjustDialog(QDialog):
     def contrast(self) -> int:
         return self._contrast.value()
 
+    @property
+    def saturation(self) -> int:
+        return self._saturation.value()
+
+    @property
+    def vibrance(self) -> int:
+        return self._vibrance.value()
+
+    @property
+    def values(self) -> tuple[int, int, int, int]:
+        return (self.brightness, self.contrast, self.saturation, self.vibrance)
+
+    def _emit_values(self) -> None:
+        self.valuesChanged.emit(*self.values)
+
     def _add_row(self, form: QFormLayout, title: str) -> QSlider:
         slider = QSlider(Qt.Orientation.Horizontal, self)
         slider.setRange(-100, 100)
@@ -154,5 +176,5 @@ class AdjustDialog(QDialog):
         return slider
 
     def _reset(self) -> None:
-        self._brightness.setValue(0)
-        self._contrast.setValue(0)
+        for slider in (self._brightness, self._contrast, self._saturation, self._vibrance):
+            slider.setValue(0)
