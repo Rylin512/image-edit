@@ -21,6 +21,7 @@ from PySide6.QtCore import (
     QPointF,
     QRect,
     QRectF,
+    QSize,
     QSizeF,
     Qt,
     QVariantAnimation,
@@ -45,9 +46,11 @@ from PySide6.QtWidgets import (
     QGraphicsScene,
     QGraphicsView,
     QPushButton,
+    QWidget,
 )
 
 from app.ui.crop import CropOverlay
+from app.ui.gpu import create_viewport
 from app.ui.histogram import HistogramView
 
 
@@ -131,6 +134,14 @@ class CanvasView(QGraphicsView):
         self._drop_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._drop_animation.valueChanged.connect(self._on_drop_tick)
 
+        self._gpu_viewport = False
+        self._create_overlays()
+
+        self._histogram_enabled = False
+        self._histogram = HistogramView(self)
+
+    def _create_overlays(self) -> None:
+        """(Re)create the widgets that live inside the viewport widget."""
         self._open_button = QPushButton("打开图片", self.viewport())
         self._open_button.setObjectName("empty_open_button")
         self._open_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -141,8 +152,36 @@ class CanvasView(QGraphicsView):
         self._crop_overlay.accepted.connect(self._on_crop_accepted)
         self._crop_overlay.cancelled.connect(self._on_crop_cancelled)
 
-        self._histogram_enabled = False
-        self._histogram = HistogramView(self)
+    def set_gpu_viewport(self, enabled: bool) -> bool:
+        """Switch the viewport between software and OpenGL rendering.
+
+        Returns False when OpenGL is unavailable, in which case nothing changes.
+        ``QGraphicsView.setViewport`` deletes the old viewport together with the
+        widgets parented to it, so the overlays are rebuilt afterwards.
+        """
+        if enabled == self._gpu_viewport:
+            return True
+
+        viewport: QWidget | None
+        if enabled:
+            viewport = create_viewport()
+            if viewport is None:
+                return False
+        else:
+            viewport = QWidget()
+
+        if self._crop_active:
+            self.cancel_crop()
+        self.setViewport(viewport)
+        self._gpu_viewport = enabled
+        self._create_overlays()
+        self.viewport().setMouseTracking(True)
+        if self.has_image:
+            self._apply_camera(self._zoom, self._center)
+        self._position_open_button()
+        self._position_histogram()
+        self._histogram.raise_()
+        return True
 
     @property
     def zoom_factor(self) -> float:
@@ -238,14 +277,22 @@ class CanvasView(QGraphicsView):
 
     # -- image lifecycle -------------------------------------------------
     def set_image(
-        self, image: QImage, *, reset_view: bool = False, pixel_ratio: float = 1.0
+        self,
+        image: QImage,
+        *,
+        reset_view: bool = False,
+        document_size: QSize | None = None,
     ) -> None:
         """Show ``image``.
 
         ``reset_view`` fits the image to the window (use it when opening a new
         file). Without it the current zoom is kept, which is what edit commands
-        want. ``pixel_ratio`` lets a downscaled image stand in for the full one:
-        the item keeps the original bounds, so the camera does not move.
+        want.
+
+        ``document_size`` says which document area a smaller preview stands
+        for. The device pixel ratio is derived here, from preview pixels to
+        document pixels, so every caller expresses the same thing and a
+        downscaled preview can never change the canvas' logical size.
         """
         if image.isNull():
             self.clear_image()
@@ -257,8 +304,10 @@ class CanvasView(QGraphicsView):
         if pixmap.isNull():
             self.clear_image()
             return
-        if pixel_ratio != 1.0:
-            pixmap.setDevicePixelRatio(pixel_ratio)
+        if document_size is not None and document_size.width() > 0 and image.width() > 0:
+            ratio = image.width() / document_size.width()
+            if ratio > 0.0 and ratio != 1.0:
+                pixmap.setDevicePixelRatio(ratio)
 
         had_image = self.has_image
         self._opacity_animation.stop()

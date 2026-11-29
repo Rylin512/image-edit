@@ -30,20 +30,16 @@ from PySide6.QtWidgets import (
 from app import __version__
 from app.core.commands import ImageOperationCommand, apply_image_operation
 from app.core.document import ImageDocument
-from app.core.filters import box_blur, gaussian_blur, median_blur
 from app.core.image_ops import (
-    adjust_colors,
     crop_image,
-    equalize,
     flip_horizontal,
     flip_vertical,
-    invert_colors,
     resize_image,
     rotate_180,
     rotate_left,
     rotate_right,
-    to_grayscale,
 )
+from app.core.pipeline import ImagePipeline
 from app.ui.actions import ActionRegistry
 from app.ui.canvas import CanvasView
 from app.ui.icons import make_icon
@@ -108,6 +104,11 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self._canvas)
         self.setAcceptDrops(True)
         self._install_icon()
+
+        # Hardware acceleration is the default: the pipeline probes for a GPU
+        # and falls back to the pure Python/Qt path when none is usable.
+        prefer_gpu = self._settings.value("view/opengl", True, type=bool)
+        self._pipeline = ImagePipeline(prefer_gpu=prefer_gpu)
 
         self._build_actions()
         self._build_menus()
@@ -395,39 +396,39 @@ class MainWindow(QMainWindow):
         registry.create(
             "image.grayscale",
             "灰度(&G)",
-            slot=lambda: self._apply_transform("灰度", to_grayscale),
+            slot=lambda: self._apply_transform("灰度", self._pipeline.to_grayscale),
             shortcut="Ctrl+G",
             status_tip="把图像转换为灰度",
         )
         registry.create(
             "image.invert",
             "反色(&I)",
-            slot=lambda: self._apply_transform("反色", invert_colors),
+            slot=lambda: self._apply_transform("反色", self._pipeline.invert_colors),
             shortcut="Ctrl+I",
             status_tip="反转图像颜色",
         )
         registry.create(
             "image.denoise.mean",
             "均值降噪",
-            slot=lambda: self._apply_filter("均值降噪", box_blur),
+            slot=lambda: self._apply_filter("均值降噪", self._pipeline.box_blur),
             status_tip="用 3×3 均值邻域抑制噪点",
         )
         registry.create(
             "image.denoise.gaussian",
             "高斯降噪",
-            slot=lambda: self._apply_filter("高斯降噪", gaussian_blur),
+            slot=lambda: self._apply_filter("高斯降噪", self._pipeline.gaussian_blur),
             status_tip="用近似高斯核抑制噪点",
         )
         registry.create(
             "image.denoise.median",
             "中值降噪",
-            slot=lambda: self._apply_filter("中值降噪", median_blur),
+            slot=lambda: self._apply_filter("中值降噪", self._pipeline.median_blur),
             status_tip="用 3×3 中值去除椒盐噪点",
         )
         registry.create(
             "image.equalize",
             "均衡化(&E)",
-            slot=lambda: self._apply_transform("均衡化", equalize),
+            slot=lambda: self._apply_transform("均衡化", self._pipeline.equalize),
             shortcut="Ctrl+E",
             status_tip="拉伸直方图以增强对比",
         )
@@ -477,6 +478,15 @@ class MainWindow(QMainWindow):
         # "toggled" so a restored or programmatic setChecked() also updates the
         # overlay; "triggered" would only fire on real user clicks.
         histogram.toggled.connect(self._toggle_histogram)
+
+        gpu = registry.create(
+            "view.opengl",
+            "硬件加速显示 (OpenGL)",
+            status_tip="用 GPU 合成画布；驱动不支持时自动回退软件渲染",
+            checkable=True,
+        )
+        gpu.toggled.connect(self._toggle_gpu_view)
+
         registry.create(
             "help.about",
             "关于 Image Edit",
@@ -528,6 +538,8 @@ class MainWindow(QMainWindow):
         registry.add("view", "view.actual_size", "view.fit")
         registry.add_separator("view")
         registry.add("view", "view.histogram")
+        registry.add_separator("view")
+        registry.add("view", "view.opengl")
 
         registry.create_menu("help", "帮助(&H)", menubar)
         registry.add("help", "help.about")
@@ -770,7 +782,7 @@ class MainWindow(QMainWindow):
             return
         self._apply_transform(
             "亮度/对比度/饱和度",
-            lambda source: adjust_colors(source, *values),
+            lambda source: self._pipeline.adjust_colors(source, *values),
         )
 
     def _on_adjust_changed(
@@ -794,23 +806,29 @@ class MainWindow(QMainWindow):
         if self._preview_cache.get("state") == (quality, values):
             return
 
-        source, ratio = self._preview_source(quality)
-        result = adjust_colors(source, *values)
+        source = self._preview_source(quality)
+        result = self._pipeline.adjust_colors(source, *values)
         self._preview_cache["state"] = (quality, values)
-        self._canvas.set_image(result, reset_view=False, pixel_ratio=ratio)
+        # The canvas derives the pixel ratio from the document size, so the
+        # preview can never change the zoom or the logical picture size.
+        self._canvas.set_image(
+            result,
+            reset_view=False,
+            document_size=self._document.image.size(),
+        )
 
-    def _preview_source(self, quality: str) -> tuple[QImage, float]:
-        """A copy of the document scaled for ``quality``, plus its pixel ratio."""
+    def _preview_source(self, quality: str) -> QImage:
+        """A copy of the document scaled down for ``quality``."""
         document = self._document.image
         longest = max(document.width(), document.height())
         target = PREVIEW_COARSE if quality == "coarse" else self._fine_preview_longest()
         target = min(target, longest)
         if target >= longest:
-            return document, 1.0
+            return document
 
         cached = self._preview_cache.get(quality)
         if cached is not None and cached[0] == target:
-            return cached[1], cached[2]
+            return cached[1]
 
         scale = target / longest
         preview = document.scaled(
@@ -819,11 +837,8 @@ class MainWindow(QMainWindow):
             Qt.AspectRatioMode.IgnoreAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
-        # Device pixel ratio maps preview pixels onto document pixels, so the
-        # canvas keeps its zoom, pan and 100% semantics.
-        ratio = preview.width() / document.width()
-        self._preview_cache[quality] = (target, preview, ratio)
-        return preview, ratio
+        self._preview_cache[quality] = (target, preview)
+        return preview
 
     def _fine_preview_longest(self) -> int:
         """Sharpen the still preview enough for the current zoom level."""
@@ -836,6 +851,36 @@ class MainWindow(QMainWindow):
         self._canvas.set_histogram_visible(checked)
         if checked and not self._document.is_empty:
             self._canvas.update_histogram(self._document.image)
+
+    def _toggle_gpu_view(self, checked: bool) -> None:
+        """Switch the canvas viewport and the compute pipeline together."""
+        if not checked:
+            self._canvas.set_gpu_viewport(False)
+            self._pipeline.set_gpu_enabled(False)
+            self._settings.setValue("view/opengl", False)
+            self.statusBar().showMessage("已恢复软件渲染", 4000)
+            return
+
+        view_ready = self._canvas.set_gpu_viewport(True)
+        pipeline_ready = self._pipeline.set_gpu_enabled(True)
+        if view_ready and pipeline_ready:
+            self._settings.setValue("view/opengl", True)
+            self.statusBar().showMessage(f"已启用硬件加速 ({self._acceleration_name()})", 4000)
+            return
+
+        # Keep both halves consistent: a half-enabled mode is worse than none.
+        if view_ready:
+            self._canvas.set_gpu_viewport(False)
+        self._pipeline.set_gpu_enabled(False)
+        action = self._actions.action("view.opengl")
+        action.blockSignals(True)
+        action.setChecked(False)
+        action.blockSignals(False)
+        self._settings.setValue("view/opengl", False)
+        self.statusBar().showMessage("当前环境不支持 OpenGL，已保持软件渲染", 5000)
+
+    def _acceleration_name(self) -> str:
+        return "OpenGL" if self._pipeline.gpu_active else "软件渲染"
 
     def _show_about(self) -> None:
         QMessageBox.about(
@@ -902,12 +947,21 @@ class MainWindow(QMainWindow):
         if self._settings.value("view/histogram", False, type=bool):
             self._actions.action("view.histogram").setChecked(True)
 
+        if self._settings.value("view/opengl", True, type=bool):
+            # Hardware acceleration is the default; unsupported environments
+            # simply fall back and leave the action unchecked.
+            self._actions.action("view.opengl").setChecked(True)
+
     def _save_window_state(self) -> None:
         self._settings.setValue("window/geometry", self.saveGeometry())
         self._settings.setValue("window/state", self.saveState())
         self._settings.setValue(
             "view/histogram",
             self._actions.action("view.histogram").isChecked(),
+        )
+        self._settings.setValue(
+            "view/opengl",
+            self._actions.action("view.opengl").isChecked(),
         )
         self._settings.sync()
 

@@ -1,0 +1,371 @@
+"""GPU implementations of the heavy image operations.
+
+The pipeline runs in an offscreen OpenGL 3.3 context: the source arrives as a
+texture, a fragment shader does the pixel work, and the result is read back from
+a framebuffer object. Nothing here touches the widget tree, so the same code
+serves the interactive preview and the full-resolution commit.
+
+Every operation mirrors the semantics of :mod:`app.core.image_ops` and
+:mod:`app.core.filters`. The CPU implementations stay authoritative: this module
+is only used when a context can be created, and any failure falls back.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from PySide6.QtGui import (
+    QGuiApplication,
+    QImage,
+    QOffscreenSurface,
+    QOpenGLContext,
+    QOpenGLFunctions,
+    QSurfaceFormat,
+    QVector2D,
+)
+from PySide6.QtOpenGL import (
+    QOpenGLFramebufferObject,
+    QOpenGLShader,
+    QOpenGLShaderProgram,
+    QOpenGLTexture,
+)
+
+from app.core.image_ops import apply_alpha
+
+logger = logging.getLogger(__name__)
+
+GL_TRIANGLES = 0x0004
+MAX_BLUR_RADIUS = 8
+SOFTWARE_PLATFORMS = frozenset({"offscreen", "minimal", "vnc", "webgl"})
+
+_VERTEX = """#version 330 core
+out vec2 uv;
+void main() {
+    vec2 pos = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    uv = pos;
+    gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);
+}
+"""
+
+_COMMON = """#version 330 core
+in vec2 uv;
+out vec4 fragColor;
+uniform sampler2D src;
+
+vec3 to_linear(vec3 c) {
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
+}
+
+vec3 to_srgb(vec3 c) {
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
+}
+
+// Qt's grayscale conversion goes through linear light, so the software and GPU
+// paths agree on what "grey" means for saturation and vibrance.
+float grey_level(vec3 c) {
+    return to_srgb(vec3(dot(to_linear(c), vec3(0.2126, 0.7152, 0.0722)))).r;
+}
+
+vec3 source_pixel() { return texture(src, vec2(uv.x, 1.0 - uv.y)).rgb; }
+"""
+
+_COLOUR = _COMMON + """
+uniform int do_bc;
+uniform int do_sat;
+uniform int do_vib;
+uniform float brightness;
+uniform float contrast;
+uniform float saturation;
+uniform float vibrance;
+
+vec3 apply_saturation(vec3 c, float k) {
+    float g = grey_level(c);
+    return clamp(g + (c - g) * k, 0.0, 1.0);
+}
+
+void main() {
+    vec3 c = source_pixel();
+    if (do_bc == 1) {
+        c = clamp((c - 0.5) * contrast + 0.5 + brightness, 0.0, 1.0);
+    }
+    if (do_sat == 1) {
+        c = apply_saturation(c, saturation);
+    }
+    if (do_vib == 1) {
+        float grey = grey_level(c);
+        float chroma = grey_level(abs(c - vec3(grey)));
+        float weight = clamp(1.0 - 2.0 * chroma, 0.0, 1.0);
+        vec3 boosted = apply_saturation(c, 1.0 + vibrance);
+        c = mix(c, boosted, weight);
+    }
+    fragColor = vec4(c, 1.0);
+}
+"""
+
+_GREY = _COMMON + """
+void main() {
+    float g = grey_level(source_pixel());
+    fragColor = vec4(g, g, g, 1.0);
+}
+"""
+
+_INVERT = _COMMON + """
+void main() {
+    fragColor = vec4(1.0 - source_pixel(), 1.0);
+}
+"""
+
+_LUT = _COMMON + """
+uniform sampler2D lut;
+
+void main() {
+    vec3 c = source_pixel();
+    vec3 mapped = vec3(
+        texture(lut, vec2(c.r, 0.5)).r,
+        texture(lut, vec2(c.g, 0.5)).g,
+        texture(lut, vec2(c.b, 0.5)).b
+    );
+    fragColor = vec4(mapped, 1.0);
+}
+"""
+
+_BLUR = _COMMON + """
+uniform vec2 step;
+uniform int radius;
+
+void main() {
+    vec2 origin = vec2(uv.x, 1.0 - uv.y);
+    vec3 total = vec3(0.0);
+    for (int i = -8; i <= 8; ++i) {
+        if (abs(i) <= radius) {
+            total += texture(src, origin + step * float(i)).rgb;
+        }
+    }
+    fragColor = vec4(total / float(2 * radius + 1), 1.0);
+}
+"""
+
+_MEDIAN = _COMMON + """
+uniform vec2 texel;
+
+float median9(float values[9]) {
+    for (int i = 1; i < 9; ++i) {
+        float key = values[i];
+        int j = i - 1;
+        while (j >= 0 && values[j] > key) {
+            values[j + 1] = values[j];
+            --j;
+        }
+        values[j + 1] = key;
+    }
+    return values[4];
+}
+
+void main() {
+    vec2 origin = vec2(uv.x, 1.0 - uv.y);
+    float reds[9];
+    float greens[9];
+    float blues[9];
+    int slot = 0;
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            vec3 sample_rgb = texture(src, origin + vec2(float(dx), float(dy)) * texel).rgb;
+            reds[slot] = sample_rgb.r;
+            greens[slot] = sample_rgb.g;
+            blues[slot] = sample_rgb.b;
+            ++slot;
+        }
+    }
+    fragColor = vec4(median9(reds), median9(greens), median9(blues), 1.0);
+}
+"""
+
+
+class GpuPipeline:
+    """Offscreen OpenGL renderer for the compute-heavy operations."""
+
+    def __init__(
+        self,
+        surface: QOffscreenSurface,
+        context: QOpenGLContext,
+        functions: QOpenGLFunctions,
+    ) -> None:
+        self._surface = surface
+        self._context = context
+        self._functions = functions
+        self._programs: dict[str, QOpenGLShaderProgram] = {}
+
+    # -- lifecycle -------------------------------------------------------
+    @classmethod
+    def create(cls) -> GpuPipeline | None:
+        """Build a pipeline, or None when the machine cannot host one."""
+        if QGuiApplication.platformName() in SOFTWARE_PLATFORMS:
+            return None
+        try:
+            surface = QOffscreenSurface()
+            surface.setFormat(cls._format())
+            surface.create()
+            if not surface.isValid():
+                return None
+
+            context = QOpenGLContext()
+            context.setFormat(cls._format())
+            if not context.create():
+                return None
+            if not context.makeCurrent(surface):
+                return None
+            return cls(surface, context, QOpenGLFunctions(context))
+        except Exception:  # pragma: no cover - driver specific
+            logger.exception("Could not create the GPU pipeline")
+            return None
+
+    @staticmethod
+    def _format() -> QSurfaceFormat:
+        fmt = QSurfaceFormat()
+        fmt.setVersion(3, 3)
+        # The compatibility profile keeps a default VAO, so a full-screen
+        # triangle needs no vertex buffer of its own.
+        fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CompatibilityProfile)
+        return fmt
+
+    # -- operations ------------------------------------------------------
+    def adjust_colors(
+        self,
+        image: QImage,
+        brightness: int = 0,
+        contrast: int = 0,
+        saturation: int = 0,
+        vibrance: int = 0,
+    ) -> QImage:
+        if not any((brightness, contrast, saturation, vibrance)):
+            return image.copy()
+        uniforms = {
+            "do_bc": 1 if (brightness or contrast) else 0,
+            "brightness": brightness * 2.55 / 255.0,
+            "contrast": max(0.0, 1.0 + contrast / 100.0),
+            "do_sat": 1 if saturation else 0,
+            "saturation": max(0.0, 1.0 + saturation / 100.0),
+            "do_vib": 1 if vibrance else 0,
+            "vibrance": vibrance / 100.0,
+        }
+        return self._render(_COLOUR, image, uniforms)
+
+    def to_grayscale(self, image: QImage) -> QImage:
+        return self._render(_GREY, image, {})
+
+    def invert_colors(self, image: QImage) -> QImage:
+        return self._render(_INVERT, image, {})
+
+    def equalize(self, image: QImage) -> QImage:
+        from app.core.image_ops import equalize_luts
+
+        blue, green, red = equalize_luts(image)
+        lut_image = QImage(256, 1, QImage.Format.Format_RGBA8888)
+        for value in range(256):
+            colour = lut_image.pixelColor(0, 0).fromRgb(red[value], green[value], blue[value])
+            lut_image.setPixelColor(value, 0, colour)
+        return self._render(_LUT, image, {}, lut=lut_image)
+
+    def box_blur(self, image: QImage, radius: int = 1) -> QImage:
+        if radius < 1:
+            raise ValueError("denoise radius must be positive")
+        radius = min(radius, MAX_BLUR_RADIUS)
+        horizontal = self._render(
+            _BLUR,
+            image,
+            {"radius": radius, "step": QVector2D(1.0 / image.width(), 0.0)},
+        )
+        return self._render(
+            _BLUR,
+            horizontal,
+            {"radius": radius, "step": QVector2D(0.0, 1.0 / image.height())},
+        )
+
+    def gaussian_blur(self, image: QImage, radius: int = 1, passes: int = 3) -> QImage:
+        result = image
+        for _ in range(passes):
+            result = self.box_blur(result, radius)
+        return result
+
+    def median_blur(self, image: QImage) -> QImage:
+        return self._render(
+            _MEDIAN,
+            image,
+            {"texel": QVector2D(1.0 / image.width(), 1.0 / image.height())},
+        )
+
+    # -- rendering -------------------------------------------------------
+    def _program(self, fragment: str) -> QOpenGLShaderProgram:
+        program = self._programs.get(fragment)
+        if program is not None:
+            return program
+        program = QOpenGLShaderProgram()
+        if not program.addShaderFromSourceCode(QOpenGLShader.Vertex, _VERTEX):
+            raise RuntimeError(f"vertex shader failed: {program.log()}")
+        if not program.addShaderFromSourceCode(QOpenGLShader.Fragment, fragment):
+            raise RuntimeError(f"fragment shader failed: {program.log()}")
+        if not program.link():
+            raise RuntimeError(f"shader link failed: {program.log()}")
+        self._programs[fragment] = program
+        return program
+
+    def _render(
+        self,
+        fragment: str,
+        image: QImage,
+        uniforms: dict,
+        *,
+        lut: QImage | None = None,
+    ) -> QImage:
+        if image.isNull():
+            raise ValueError("image operation needs a valid image")
+
+        self._context.makeCurrent(self._surface)
+        width, height = image.width(), image.height()
+        program = self._program(fragment)
+
+        texture = QOpenGLTexture(image.convertToFormat(QImage.Format.Format_RGBA8888))
+        texture.setMinificationFilter(QOpenGLTexture.Filter.Nearest)
+        texture.setMagnificationFilter(QOpenGLTexture.Filter.Nearest)
+        texture.setWrapMode(QOpenGLTexture.WrapMode.ClampToEdge)
+        lut_texture = None
+        if lut is not None:
+            lut_texture = QOpenGLTexture(lut)
+            lut_texture.setMinificationFilter(QOpenGLTexture.Filter.Nearest)
+            lut_texture.setMagnificationFilter(QOpenGLTexture.Filter.Nearest)
+            lut_texture.setWrapMode(QOpenGLTexture.WrapMode.ClampToEdge)
+
+        try:
+            fbo = QOpenGLFramebufferObject(width, height)
+            if not fbo.isValid():
+                raise RuntimeError("framebuffer object is invalid")
+            fbo.bind()
+            self._functions.glViewport(0, 0, width, height)
+
+            program.bind()
+            texture.bind(0)
+            program.setUniformValue1i("src", 0)
+            if lut_texture is not None:
+                lut_texture.bind(1)
+                program.setUniformValue1i("lut", 1)
+            for name, value in uniforms.items():
+                if isinstance(value, QVector2D):
+                    program.setUniformValue(name, value)
+                elif isinstance(value, int):
+                    program.setUniformValue1i(name, value)
+                else:
+                    program.setUniformValue1f(name, float(value))
+
+            self._functions.glDrawArrays(GL_TRIANGLES, 0, 3)
+            program.release()
+            fbo.release()
+            result = fbo.toImage().convertToFormat(QImage.Format.Format_RGB32)
+        finally:
+            if lut_texture is not None:
+                lut_texture.destroy()
+            texture.destroy()
+
+        if image.hasAlphaChannel():
+            result = result.convertToFormat(QImage.Format.Format_ARGB32)
+            apply_alpha(result, image)
+        return result

@@ -390,6 +390,13 @@ def _equalize_lut(counts: list[int]) -> bytes:
     return bytes(min(255, max(0, round((value - floor) * 255 / span))) for value in cumulative)
 
 
+def equalize_luts(image: QImage) -> tuple[bytes, bytes, bytes]:
+    """Per-channel equalisation tables, ordered blue, green, red."""
+    _require_image(image)
+    red, green, blue = histogram(image, sample_size=512)
+    return _equalize_lut(blue), _equalize_lut(green), _equalize_lut(red)
+
+
 def equalize(image: QImage) -> QImage:
     """Stretch each channel with its own cumulative histogram.
 
@@ -399,8 +406,7 @@ def equalize(image: QImage) -> QImage:
     handful of C-level copies rather than a Python pass over the pixels.
     """
     _require_image(image)
-    red, green, blue = histogram(image, sample_size=512)
-    luts = (_equalize_lut(blue), _equalize_lut(green), _equalize_lut(red))
+    luts = equalize_luts(image)
 
     work = image.convertToFormat(QImage.Format.Format_RGB32)
     data = bytes(work.constBits())
