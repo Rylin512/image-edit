@@ -287,6 +287,10 @@ NEW_ACTIONS = (
     "image.denoise.gaussian",
     "image.denoise.median",
     "image.equalize",
+    "image.auto",
+    "image.mosaic",
+    "image.caption",
+    "file.export_size",
     "view.histogram",
 )
 
@@ -586,3 +590,45 @@ def test_opengl_setting_falls_back_to_software(settings, qapp) -> None:
     finally:
         window.document.set_modified(False)
         window.close()
+
+
+def test_mosaic_selection_pixelates_instead_of_cropping(
+    window: MainWindow, sample_image_path: Path
+) -> None:
+    assert window.load_path(sample_image_path)
+
+    window._start_selection("mosaic", None, "选择区域")
+    window.canvas.cropAccepted.emit(QRect(4, 4, 20, 16))
+
+    assert window.undo_stack.count() == 1
+    assert window.undo_stack.undoText() == "打码"
+    assert (window.document.image.width(), window.document.image.height()) == (48, 32)
+
+
+def test_the_selection_goes_back_to_cropping_after_a_mosaic(
+    window: MainWindow, sample_image_path: Path
+) -> None:
+    assert window.load_path(sample_image_path)
+    window._start_selection("mosaic", None, "选择区域")
+    window.canvas.cropAccepted.emit(QRect(4, 4, 20, 16))
+
+    window.canvas.cropAccepted.emit(QRect(0, 0, 10, 10))
+
+    assert (window.document.image.width(), window.document.image.height()) == (10, 10)
+    assert window.undo_stack.undoText() == "裁剪"
+
+
+def test_one_click_enhance_is_a_single_undoable_step(
+    window: MainWindow, sample_image_path: Path
+) -> None:
+    assert window.load_path(sample_image_path)
+    before = window.document.image.pixelColor(0, 0)
+
+    window.actions.action("image.auto").trigger()
+
+    assert window.undo_stack.count() == 1
+    assert window.undo_stack.undoText() == "一键美化"
+    assert window.document.image.pixelColor(0, 0) != before
+
+    window.undo_stack.undo()
+    assert window.document.image.pixelColor(0, 0) == before

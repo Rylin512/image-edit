@@ -2,23 +2,29 @@ from __future__ import annotations
 
 import pytest
 from PySide6.QtCore import QRect
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtGui import QColor, QFontDatabase, QImage
 
 from app.core.image_ops import (
+    add_caption,
     adjust_brightness_contrast,
     adjust_colors,
     adjust_saturation,
     adjust_vibrance,
+    auto_enhance,
     crop_image,
+    encoded_size,
     equalize,
     flip_horizontal,
     flip_vertical,
     histogram,
     invert_colors,
+    pixelate_region,
+    quality_for_target,
     resize_image,
     rotate_180,
     rotate_left,
     rotate_right,
+    suggest_adjustment,
     to_grayscale,
 )
 
@@ -354,3 +360,126 @@ def test_adjust_colors_keeps_the_alpha_channel() -> None:
 
     assert result.pixelColor(0, 0).alpha() == 128
     assert result.pixelColor(1, 0).alpha() == 64
+
+
+# -- one-click enhance, mosaic, captions and size-targeted export ----------
+def flat_colour_image(colour: str, size: int = 32) -> QImage:
+    image = QImage(size, size, QImage.Format.Format_RGB32)
+    image.fill(QColor(colour))
+    return image
+
+
+def gradient_photo(size: int = 96) -> QImage:
+    image = QImage(size, size, QImage.Format.Format_RGB32)
+    for y in range(size):
+        for x in range(size):
+            image.setPixelColor(x, y, QColor(x % 256, y % 256, (x + y) % 256))
+    return image
+
+
+def balanced_levels(size: int = 64) -> QImage:
+    """Four grey levels: mid brightness, wide spread, no colour cast."""
+    image = QImage(size, size, QImage.Format.Format_RGB32)
+    levels = (40, 110, 150, 220)
+    step = max(1, size // 4)
+    for y in range(size):
+        for x in range(size):
+            value = levels[((x // step) + (y // step)) % 4]
+            image.setPixelColor(x, y, QColor(value, value, value))
+    return image
+
+
+def noise_photo(size: int = 64) -> QImage:
+    image = QImage(size, size, QImage.Format.Format_RGB32)
+    state = 12345
+    for y in range(size):
+        for x in range(size):
+            state = (1103515245 * state + 12345) & 0x7FFFFFFF
+            value = (state >> 16) & 0xFF
+            image.setPixelColor(x, y, QColor(value, (value * 7) & 0xFF, (value * 13) & 0xFF))
+    return image
+
+
+def test_suggest_adjustment_brightens_a_dark_photo() -> None:
+    advice = suggest_adjustment(flat_colour_image("#101010"))
+
+    assert advice.brightness > 0
+    assert advice.contrast > 0
+    assert advice.notes
+
+
+def test_suggest_adjustment_leaves_a_balanced_photo_alone() -> None:
+    advice = suggest_adjustment(balanced_levels())
+
+    assert advice.is_empty
+    assert advice.notes == ("明暗和色彩已经不错，不需要调整",)
+
+
+def test_auto_enhance_makes_a_dark_photo_lighter() -> None:
+    dark = flat_colour_image("#101010")
+
+    brighter = auto_enhance(dark).pixelColor(0, 0)
+
+    assert brighter.lightness() > dark.pixelColor(0, 0).lightness()
+
+
+def test_pixelate_region_collapses_detail_only_inside_the_rect() -> None:
+    image = gradient_photo(64)
+    before = len({image.pixel(x, y) for x in range(16) for y in range(16)})
+
+    patched = pixelate_region(image, QRect(0, 0, 32, 32), block=16)
+
+    after = len({patched.pixel(x, y) for x in range(16) for y in range(16)})
+    assert after < before
+    assert patched.pixel(50, 50) == image.pixel(50, 50)
+
+
+def test_pixelate_region_rejects_an_empty_rect() -> None:
+    with pytest.raises(ValueError):
+        pixelate_region(gradient_photo(16), QRect(0, 0, 0, 0))
+
+
+def test_add_caption_returns_a_same_sized_copy() -> None:
+    """Runs without a font database, so the QPainter path stays covered."""
+    image = QImage(240, 160, QImage.Format.Format_RGB32)
+    image.fill(QColor("#ffffff"))
+
+    result = add_caption(image, "HELLO", position="bottom")
+
+    assert result.size() == image.size()
+    assert result.pixelColor(0, 0) == QColor("#ffffff")
+
+
+def test_add_caption_draws_pixels_across_the_bottom() -> None:
+    # The offscreen platform plugin on Windows exposes no font families, so the
+    # glyph-level assertion can only run where fonts exist (the Linux CI job).
+    if not QFontDatabase.families():
+        pytest.skip("no font database in this platform plugin")
+    image = QImage(240, 160, QImage.Format.Format_RGB32)
+    image.fill(QColor("#ffffff"))
+
+    result = add_caption(image, "HELLO", position="bottom")
+
+    white = QColor("#ffffff").rgb()
+    bottom = [result.pixel(x, y) for x in range(240) for y in range(100, 160)]
+    assert any(pixel != white for pixel in bottom)
+
+
+def test_add_caption_without_text_is_a_no_op() -> None:
+    image = gradient_photo(32)
+
+    assert rows(add_caption(image, "   ")) == rows(image)
+
+
+def test_quality_for_target_lands_inside_the_budget() -> None:
+    photo = gradient_photo(96)
+    budget = encoded_size(photo, "jpg", 60)
+
+    quality = quality_for_target(photo, budget)
+
+    assert quality is not None
+    assert encoded_size(photo, "jpg", quality) <= budget
+
+
+def test_quality_for_target_gives_up_when_even_the_floor_is_too_big() -> None:
+    assert quality_for_target(noise_photo(64), 200) is None

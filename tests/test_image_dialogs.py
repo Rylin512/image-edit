@@ -2,7 +2,12 @@ from __future__ import annotations
 
 from PySide6.QtCore import QSize
 
-from app.ui.image_dialogs import AdjustDialog, ResizeDialog
+from app.ui.image_dialogs import (
+    AdjustDialog,
+    CaptionDialog,
+    ExportDialog,
+    ResizeDialog,
+)
 
 
 def test_resize_dialog_links_both_spin_boxes(qapp) -> None:
@@ -46,3 +51,33 @@ def test_adjust_dialog_exposes_four_sliders(qapp) -> None:
     dialog._reset()
 
     assert dialog.values == (0, 0, 0, 0)
+
+
+def test_caption_dialog_defaults_to_an_automatic_size(qapp) -> None:
+    dialog = CaptionDialog()
+
+    assert dialog.font_size is None
+    assert dialog.position == "bottom"
+
+
+def test_caption_dialog_trims_the_typed_text(qapp) -> None:
+    dialog = CaptionDialog()
+    dialog._text.setText("  秋天  ")
+
+    assert dialog.caption == "秋天"
+
+
+def test_caption_dialog_can_choose_the_top(qapp) -> None:
+    dialog = CaptionDialog()
+    dialog._position.setCurrentIndex(2)
+
+    assert dialog.position == "top"
+
+
+def test_export_dialog_converts_the_unit_to_bytes(qapp) -> None:
+    dialog = ExportDialog()
+
+    assert dialog.target_bytes == 2 * 1024 * 1024
+
+    dialog._unit.setCurrentIndex(0)
+    assert dialog.target_bytes == 2 * 1024
