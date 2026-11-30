@@ -702,8 +702,12 @@ def test_compress_export_writes_a_copy(
         "getSaveFileName",
         lambda *args, **kwargs: (str(target), ""),
     )
+    warnings: list[tuple] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args))
 
     window._compress_export()
+
+    assert not warnings, warnings
 
     written = target.with_suffix(".jpg")
     assert written.is_file()
