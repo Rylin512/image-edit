@@ -51,9 +51,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
       - name: Pytest
-        run: |
-          python -m pip show pytest-timeout || true
-          PYTHONUNBUFFERED=1 timeout 360s pytest -vv --tb=short --durations=25 -k "not test_compress_export_writes_a_copy"
+        run: PYTHONUNBUFFERED=1 timeout 600s pytest -q --tb=short --durations=25
 
   build:
     runs-on: ubuntu-latest

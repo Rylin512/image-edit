@@ -180,9 +180,15 @@ def _encode_qt(image: QImage, spec: EncoderSpec, values: Mapping[str, Any]) -> b
     if "quality" in values:
         writer.setQuality(int(values["quality"]))
     if "progressive" in values:
-        writer.setProgressiveScan(bool(values["progressive"]))
+        setter = getattr(writer, "setProgressiveScanWrite", None) or getattr(
+            writer, "setProgressiveScan", None
+        )
+        if setter is not None:
+            setter(bool(values["progressive"]))
     if "optimize" in values:
-        writer.setOptimizedWrite(bool(values["optimize"]))
+        setter = getattr(writer, "setOptimizedWrite", None)
+        if setter is not None:
+            setter(bool(values["optimize"]))
     if "compression" in values and hasattr(writer, "setCompression"):
         writer.setCompression(int(values["compression"]))
     if not writer.write(image):

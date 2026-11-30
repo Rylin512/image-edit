@@ -140,7 +140,9 @@ class ExifDialog(QDialog):
 
         rows = self._metadata.technical_rows()
         if not rows:
-            self._info_layout.addRow("这张图片没有可读取的 EXIF 信息")
+            empty = QLabel("这张图片没有可读取的 EXIF 信息")
+            empty.setWordWrap(True)
+            self._info_layout.addRow(empty)
             return
         for label, value in rows:
             view = QLabel(value)

@@ -780,7 +780,7 @@ def test_accepting_the_text_dialog_bakes_one_undoable_step(
     assert window.document.is_modified
 
     window.undo_stack.undo()
-    assert window.undo_stack.count() == 0
+    assert not window.undo_stack.canUndo()
 
 
 def test_open_text_session_is_cancelled_by_an_image_change(

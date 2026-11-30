@@ -106,9 +106,11 @@ class ExifCommand(QUndoCommand):
 
     def redo(self) -> None:
         self._document.set_exif(self._after)
+        self._document.set_modified(True)
 
     def undo(self) -> None:
         self._document.set_exif(self._before)
+        self._document.set_modified(True)
 
 
 def apply_exif(

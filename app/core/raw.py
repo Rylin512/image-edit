@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -133,12 +134,19 @@ def load_profiles(directory: str | Path | None = None) -> list[CameraProfile]:
 
 
 def matching_profile(profiles: list[CameraProfile], camera: str) -> CameraProfile | None:
-    """First profile whose camera hint matches ``camera`` (case-insensitive)."""
+    """First profile whose camera hint matches ``camera`` (case-insensitive).
+
+    Tokens are compared so "Canon R5" still matches "Canon EOS R5".
+    """
     hint = camera.strip().lower()
     if not hint:
         return None
+    hint_tokens = set(re.findall(r"[a-z0-9]+", hint))
     for profile in profiles:
         profile_camera = profile.camera.strip().lower()
-        if profile_camera and (profile_camera in hint or hint in profile_camera):
+        if not profile_camera:
+            continue
+        tokens = set(re.findall(r"[a-z0-9]+", profile_camera))
+        if profile_camera in hint or hint in profile_camera or (tokens and tokens <= hint_tokens):
             return profile
     return None
