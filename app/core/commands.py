@@ -12,6 +12,7 @@ from collections.abc import Callable
 from PySide6.QtGui import QImage, QUndoCommand, QUndoStack
 
 from app.core.document import ImageDocument
+from app.core.exif import ExifMetadata
 
 ImageOperation = Callable[[QImage], QImage]
 
@@ -82,3 +83,52 @@ def apply_image_operation(
     )
     undo_stack.push(command)
     return command
+
+
+class ExifCommand(QUndoCommand):
+    """Swap the document's metadata block and restore it on undo.
+
+    Unlike an image operation this is not a pure function over pixels, so the
+    command keeps both the "before" and "after" blocks instead of recomputing.
+    """
+
+    def __init__(
+        self,
+        document: ImageDocument,
+        before: ExifMetadata | None,
+        after: ExifMetadata | None,
+        parent: QUndoCommand | None = None,
+    ) -> None:
+        super().__init__("编辑 EXIF", parent)
+        self._document = document
+        self._before = before
+        self._after = after
+
+    def redo(self) -> None:
+        self._document.set_exif(self._after)
+        self._document.set_modified(True)
+
+    def undo(self) -> None:
+        self._document.set_exif(self._before)
+        self._document.set_modified(True)
+
+
+def apply_exif(
+    document: ImageDocument,
+    undo_stack: QUndoStack,
+    metadata: ExifMetadata | None,
+) -> ExifCommand | None:
+    """Push a metadata edit, or return None for an empty or unchanged document."""
+    if document.is_empty or _same_exif(document.exif, metadata):
+        return None
+    command = ExifCommand(document, document.exif, metadata)
+    undo_stack.push(command)
+    return command
+
+
+def _same_exif(before: ExifMetadata | None, after: ExifMetadata | None) -> bool:
+    before = None if before is None or before.is_empty else before
+    after = None if after is None or after.is_empty else after
+    if before is None or after is None:
+        return before is None and after is None
+    return before.to_bytes() == after.to_bytes()

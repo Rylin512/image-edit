@@ -6,9 +6,20 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "PySide6>=6.7.0",
+    "numpy>=1.26",
 ]
 
 [project.optional-dependencies]
+formats = [
+    "Pillow>=11.3",
+]
+raw = [
+    "rawpy>=0.21",
+]
+all = [
+    "Pillow>=11.3",
+    "rawpy>=0.21",
+]
 dev = [
     "black==26.10.1",
     "ruff==0.17.2",
@@ -37,6 +48,7 @@ app = ["resources/*.png", "resources/*.ico"]
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+timeout = 120
 
 [tool.black]
 line-length = 100

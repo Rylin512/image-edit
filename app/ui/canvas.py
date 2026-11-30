@@ -49,9 +49,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.core import depth
+from app.core.image_ops import TextBox
 from app.ui.crop import CropOverlay
 from app.ui.gpu import create_viewport
 from app.ui.histogram import HistogramView
+from app.ui.text_tool import TextOverlay
 
 
 class CanvasView(QGraphicsView):
@@ -62,6 +65,10 @@ class CanvasView(QGraphicsView):
     openRequested = Signal()
     cropAccepted = Signal(QRect)
     cropCancelled = Signal()
+    textAccepted = Signal(object)  # TextBox committed with Enter
+    textCancelled = Signal()
+    textChanged = Signal(object)  # TextBox moved/scaled/rotated on the canvas
+    textEditRequested = Signal()  # double click: focus the properties dialog
 
     MIN_ZOOM = 0.01
     MAX_ZOOM = 32.0
@@ -115,6 +122,7 @@ class CanvasView(QGraphicsView):
         self._drop_active = False
         self._drop_alpha = 0.0
         self._crop_active = False
+        self._text_active = False
         self._grid_brush = self._make_grid_brush()
 
         self._zoom_animation = QVariantAnimation(self)
@@ -152,6 +160,12 @@ class CanvasView(QGraphicsView):
         self._crop_overlay.accepted.connect(self._on_crop_accepted)
         self._crop_overlay.cancelled.connect(self._on_crop_cancelled)
 
+        self._text_overlay = TextOverlay(self.viewport(), self)
+        self._text_overlay.accepted.connect(self._on_text_accepted)
+        self._text_overlay.cancelled.connect(self._on_text_cancelled)
+        self._text_overlay.changed.connect(self.textChanged.emit)
+        self._text_overlay.editRequested.connect(self.textEditRequested.emit)
+
     def set_gpu_viewport(self, enabled: bool) -> bool:
         """Switch the viewport between software and OpenGL rendering.
 
@@ -172,6 +186,8 @@ class CanvasView(QGraphicsView):
 
         if self._crop_active:
             self.cancel_crop()
+        if self._text_active:
+            self.cancel_text()
         self.setViewport(viewport)
         self._gpu_viewport = enabled
         self._create_overlays()
@@ -245,6 +261,8 @@ class CanvasView(QGraphicsView):
         """
         if not self.has_image:
             return
+        if self._text_active:
+            self.cancel_text()
         self._panning = False
         self.finish_animations()
         self._fit_now()
@@ -280,6 +298,55 @@ class CanvasView(QGraphicsView):
         self._update_cursor()
         self.setFocus()
 
+    # -- text box --------------------------------------------------------
+    @property
+    def is_editing_text(self) -> bool:
+        return self._text_active
+
+    def begin_text(self, box: TextBox) -> None:
+        """Fit the image and show the interactive text frame."""
+        if not self.has_image:
+            return
+        if self._crop_active:
+            self.cancel_crop()
+        self._panning = False
+        self.finish_animations()
+        self._fit_now()
+        self._text_active = True
+        self._text_overlay.start(box)
+
+    def end_text(self) -> None:
+        """Hide the frame without emitting; the caller already decided."""
+        if self._text_active or self._text_overlay.is_active:
+            self._text_active = False
+            self._text_overlay.end()
+            self._update_cursor()
+            self.setFocus()
+
+    def cancel_text(self) -> None:
+        if self._text_active:
+            self._text_overlay.cancel()
+
+    def text_box(self) -> TextBox | None:
+        """The box currently being edited, or None outside text mode."""
+        return self._text_overlay.box if self._text_active else None
+
+    def set_text_box(self, box: TextBox) -> None:
+        if self._text_active:
+            self._text_overlay.set_box(box)
+
+    def _on_text_accepted(self, box: TextBox) -> None:
+        self._text_active = False
+        self._update_cursor()
+        self.setFocus()
+        self.textAccepted.emit(box)
+
+    def _on_text_cancelled(self) -> None:
+        self._text_active = False
+        self._update_cursor()
+        self.setFocus()
+        self.textCancelled.emit()
+
     def advance_zoom_animation(self, fraction: float) -> None:
         """Jump within a running zoom animation (tests, screenshots)."""
         if not self.is_zooming:
@@ -311,8 +378,11 @@ class CanvasView(QGraphicsView):
             return
         if self._crop_active:
             self.cancel_crop()
+        if self._text_active:
+            self.cancel_text()
 
-        pixmap = QPixmap.fromImage(image)
+        display = depth.to_8bit(image) if depth.is_deep(image) else image
+        pixmap = QPixmap.fromImage(display)
         if pixmap.isNull():
             self.clear_image()
             return
@@ -333,7 +403,7 @@ class CanvasView(QGraphicsView):
             self._apply_camera(self._zoom, self._center)
 
         if self._histogram_enabled:
-            self._histogram.set_image(image)
+            self._histogram.set_image(display)
         self._sync_histogram()
         self._update_open_button()
         self._update_cursor()
@@ -342,6 +412,8 @@ class CanvasView(QGraphicsView):
     def clear_image(self) -> None:
         if self._crop_active:
             self.cancel_crop()
+        if self._text_active:
+            self.cancel_text()
         self._zoom_animation.stop()
         self._opacity_animation.stop()
         self._pixmap_item.setPixmap(QPixmap())
@@ -603,6 +675,8 @@ class CanvasView(QGraphicsView):
         changed = abs(factor - self._zoom) >= 1e-9
         self._zoom = factor
         self._center = center
+        if self._text_active:
+            self._text_overlay.update()
         if changed:
             self.zoomChanged.emit(factor * 100)
 
@@ -681,6 +755,9 @@ class CanvasView(QGraphicsView):
         if self._crop_active:
             self._crop_overlay.setGeometry(self.viewport().rect())
             self._crop_overlay.update()
+        if self._text_active:
+            self._text_overlay.setGeometry(self.viewport().rect())
+            self._text_overlay.update()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -688,7 +765,7 @@ class CanvasView(QGraphicsView):
             self._position_open_button()
 
     def wheelEvent(self, event: QWheelEvent) -> None:
-        if self._crop_active:
+        if self._crop_active or self._text_active:
             event.accept()
             return
         if not self.has_image:

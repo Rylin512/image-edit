@@ -6,8 +6,9 @@ import pytest
 from PySide6.QtCore import QMimeData, QPoint, QPointF, QRect, Qt, QUrl
 from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QFileDialog, QMessageBox, QPushButton, QToolButton
+from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox, QPushButton, QToolButton
 
+from app.core.exif import ExifMetadata
 from app.ui.crop import CropOverlay
 from app.ui.main_window import PREVIEW_COARSE, MainWindow
 
@@ -289,8 +290,10 @@ NEW_ACTIONS = (
     "image.equalize",
     "image.auto",
     "image.mosaic",
-    "image.caption",
+    "image.text",
+    "image.exif",
     "file.export_size",
+    "file.compress",
     "view.histogram",
 )
 
@@ -429,7 +432,21 @@ def test_preview_source_keeps_small_images_as_they_are(window: MainWindow) -> No
 
     preview = window._preview_source("coarse")
 
-    assert preview is image
+    assert preview.size() == image.size()
+    assert preview.pixelColor(0, 0).getRgb() == image.pixelColor(0, 0).getRgb()
+
+
+def test_preview_keeps_16_bit_precision(window: MainWindow) -> None:
+    from app.core import depth
+
+    image = QImage(4000, 3000, QImage.Format.Format_RGB32)
+    image.fill(QColor("#336699"))
+    window.document.replace_image(image, modified=False)
+
+    preview = window._preview_source("coarse")
+
+    assert depth.is_deep(preview)
+    assert preview.width() == PREVIEW_COARSE
 
 
 def test_preview_keeps_the_zoom_level(window: MainWindow, sample_image_path: Path) -> None:
@@ -616,6 +633,167 @@ def test_the_selection_goes_back_to_cropping_after_a_mosaic(
 
     assert (window.document.image.width(), window.document.image.height()) == (10, 10)
     assert window.undo_stack.undoText() == "裁剪"
+
+
+def test_exif_dialog_result_becomes_an_undo_step(
+    window: MainWindow, sample_image_path: Path, monkeypatch
+) -> None:
+    assert window.load_path(sample_image_path)
+    metadata = ExifMetadata()
+    metadata.set_text("artist", "张三")
+
+    class FakeDialog:
+        def __init__(self, current, parent=None) -> None:
+            pass
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+        @property
+        def metadata(self):
+            return metadata
+
+    monkeypatch.setattr("app.ui.main_window.ExifDialog", FakeDialog)
+
+    window._edit_exif()
+
+    assert window.undo_stack.count() == 1
+    assert window.undo_stack.undoText() == "编辑 EXIF"
+    assert window.document.exif is not None
+    assert window.document.exif.get_text("artist") == "张三"
+    assert window.document.is_modified
+
+    window.undo_stack.undo()
+    assert window.document.exif is None
+
+
+def test_compress_export_writes_a_copy(
+    window: MainWindow, sample_image_path: Path, tmp_path: Path, monkeypatch
+) -> None:
+    from app.core.codecs import default_params, encoder_for
+
+    assert window.load_path(sample_image_path)
+    encoder = encoder_for("jpeg")
+    assert encoder is not None
+    target = tmp_path / "compressed"
+
+    class FakeCompressDialog:
+        def __init__(self, image, original_size=0, parent=None) -> None:
+            pass
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+        def current_encoder(self):
+            return encoder
+
+        def current_mode(self):
+            return "lossy"
+
+        def current_params(self):
+            return default_params(encoder, "lossy")
+
+        def keep_exif(self):
+            return False
+
+    monkeypatch.setattr("app.ui.main_window.CompressDialog", FakeCompressDialog)
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda *args, **kwargs: (str(target), ""),
+    )
+    warnings: list[tuple] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args))
+
+    window._compress_export()
+
+    assert not warnings, warnings
+
+    written = target.with_suffix(".jpg")
+    assert written.is_file()
+    saved = QImage()
+    assert saved.load(str(written))
+    assert saved.size() == window.document.image.size()
+    assert window.undo_stack.count() == 0
+    assert "已导出" in window.statusBar().currentMessage()
+
+
+def test_save_on_a_read_only_source_falls_back_to_save_as(
+    window: MainWindow, tmp_path: Path, monkeypatch
+) -> None:
+    from app.core.formats import Decoder, DecodeResult, register_decoder, unregister_decoder
+
+    def decode(target):
+        return DecodeResult(
+            QImage(4, 3, QImage.Format.Format_RGB32),
+            decoder="fake-raw",
+        )
+
+    register_decoder(Decoder("fake-raw", "假 RAW", frozenset({".cr2"}), decode, priority=100))
+    try:
+        source = tmp_path / "photo.cr2"
+        source.write_bytes(b"fake raw payload")
+        assert window.load_path(source)
+    finally:
+        unregister_decoder("fake-raw")
+
+    called: list[bool] = []
+    monkeypatch.setattr(window, "save_as", lambda: called.append(True) or True)
+
+    assert window.save()
+    assert called == [True]
+
+
+def test_add_text_opens_a_live_canvas_session(window: MainWindow, sample_image_path: Path) -> None:
+    assert window.load_path(sample_image_path)
+
+    window._add_text()
+
+    assert window._text_dialog is not None
+    assert window._canvas.is_editing_text
+    box = window._canvas.text_box()
+    assert box is not None
+    assert box.text.strip()
+
+    window._text_dialog.reject()
+
+    assert window._text_dialog is None
+    assert not window._canvas.is_editing_text
+    assert window.undo_stack.count() == 0
+
+
+def test_accepting_the_text_dialog_bakes_one_undoable_step(
+    window: MainWindow, sample_image_path: Path
+) -> None:
+    assert window.load_path(sample_image_path)
+    window._add_text()
+    dialog = window._text_dialog
+    assert dialog is not None
+
+    dialog._text.setPlainText("HELLO")
+    dialog.accept()
+
+    assert window._text_dialog is None
+    assert not window._canvas.is_editing_text
+    assert window.undo_stack.count() == 1
+    assert window.undo_stack.undoText() == "添加文字"
+    assert window.document.is_modified
+
+    window.undo_stack.undo()
+    assert not window.undo_stack.canUndo()
+
+
+def test_open_text_session_is_cancelled_by_an_image_change(
+    window: MainWindow, sample_image_path: Path
+) -> None:
+    assert window.load_path(sample_image_path)
+    window._add_text()
+
+    window.actions.action("image.rotate_right").trigger()
+
+    assert window._text_dialog is None
+    assert not window._canvas.is_editing_text
+    assert window.undo_stack.undoText() == "向右旋转 90°"
 
 
 def test_one_click_enhance_is_a_single_undoable_step(

@@ -51,7 +51,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
       - name: Pytest
-        run: pytest -q
+        run: PYTHONUNBUFFERED=1 timeout 600s pytest -q --tb=short --durations=25
 
   build:
     runs-on: ubuntu-latest

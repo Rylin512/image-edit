@@ -15,15 +15,12 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QPushButton,
     QSlider,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
-
-from app.core.image_ops import CAPTION_POSITIONS
 
 # Keeps a typo from asking Qt to allocate a multi-gigabyte image buffer.
 MAX_DIMENSION = 20000
@@ -192,55 +189,6 @@ def _hint(text: str, parent: QWidget) -> QLabel:
     label.setWordWrap(True)
     label.setStyleSheet(_HINT_STYLE)
     return label
-
-
-class CaptionDialog(QDialog):
-    """Ask for a caption, how big it should be and where it sits."""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("加文字")
-        self.setMinimumWidth(DIALOG_WIDTH)
-
-        self._text = QLineEdit(self)
-        self._text.setPlaceholderText("输入想写在图片上的文字")
-        self._text.setMaxLength(120)
-
-        self._size = QSpinBox(self)
-        self._size.setRange(0, 400)
-        self._size.setSpecialValueText("自动")
-        self._size.setValue(0)
-        self._size.setSuffix(" px")
-        self._size.setAlignment(Qt.AlignmentFlag.AlignRight)
-
-        self._position = QComboBox(self)
-        for label, value in (("底部", "bottom"), ("居中", "center"), ("顶部", "top")):
-            self._position.addItem(label, value)
-
-        form = QFormLayout()
-        form.addRow("文字", self._text)
-        form.addRow("字号", self._size)
-        form.addRow("位置", self._position)
-        form.addRow("", _hint("会自动加一圈深色描边，白字压在亮背景上也看得清", self))
-
-        layout = QVBoxLayout(self)
-        layout.addLayout(form)
-        layout.addWidget(_buttons(self))
-        self._text.setFocus()
-
-    @property
-    def caption(self) -> str:
-        return self._text.text().strip()
-
-    @property
-    def font_size(self) -> int | None:
-        """``None`` lets :func:`add_caption` scale the text from the image height."""
-        return self._size.value() or None
-
-    @property
-    def position(self) -> str:
-        data = self._position.currentData()
-        return data if isinstance(data, str) and data in CAPTION_POSITIONS else "bottom"
 
 
 class ExportDialog(QDialog):

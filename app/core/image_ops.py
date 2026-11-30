@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import sqrt
 
-from PySide6.QtCore import QBuffer, QIODevice, QPointF, QRect, Qt
+from PySide6.QtCore import QBuffer, QIODevice, QPointF, QRect, QSizeF, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -21,6 +21,8 @@ from PySide6.QtGui import (
     QTransform,
 )
 
+from app.core import depth, pixels
+
 
 def _require_image(image: QImage) -> QImage:
     if image.isNull():
@@ -31,6 +33,13 @@ def _require_image(image: QImage) -> QImage:
 def _rotated(image: QImage, degrees: int) -> QImage:
     """Rotate by a multiple of 90 degrees without resampling the pixels."""
     _require_image(image)
+    if depth.is_deep(image):
+        quarter_turns = (-degrees // 90) % 4
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(
+            pixels.rotate90(rgb, quarter_turns),
+            pixels.rotate90(alpha[..., None], quarter_turns)[..., 0],
+        )
     return image.transformed(
         QTransform().rotate(degrees),
         Qt.TransformationMode.FastTransformation,
@@ -54,6 +63,12 @@ def rotate_180(image: QImage) -> QImage:
 
 def _flipped(image: QImage, horizontal: bool, vertical: bool) -> QImage:
     _require_image(image)
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(
+            pixels.flip(rgb, horizontal=horizontal, vertical=vertical),
+            pixels.flip(alpha[..., None], horizontal=horizontal, vertical=vertical)[..., 0],
+        )
     return image.transformed(
         QTransform().scale(-1 if horizontal else 1, -1 if vertical else 1),
         Qt.TransformationMode.FastTransformation,
@@ -80,6 +95,18 @@ def crop_image(image: QImage, rect: QRect) -> QImage:
     target = rect.normalized().intersected(image.rect())
     if target.isEmpty():
         raise ValueError("裁剪区域超出图像范围")
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(
+            pixels.crop(rgb, target.x(), target.y(), target.width(), target.height()),
+            pixels.crop(
+                alpha[..., None],
+                target.x(),
+                target.y(),
+                target.width(),
+                target.height(),
+            )[..., 0],
+        )
     return image.copy(target)
 
 
@@ -95,6 +122,12 @@ def resize_image(image: QImage, width: int, height: int) -> QImage:
         raise ValueError("图像尺寸必须为正整数")
     if width == image.width() and height == image.height():
         return image.copy()
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(
+            pixels.resize(rgb, width, height),
+            pixels.resize(alpha[..., None], width, height)[..., 0],
+        )
     return image.scaled(
         width,
         height,
@@ -106,6 +139,9 @@ def resize_image(image: QImage, width: int, height: int) -> QImage:
 def to_grayscale(image: QImage) -> QImage:
     """Desaturate the image, keeping the alpha channel when there is one."""
     _require_image(image)
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(pixels.grayscale(rgb), alpha)
     gray = image.convertToFormat(QImage.Format.Format_Grayscale8)
     if not image.hasAlphaChannel():
         return gray
@@ -118,6 +154,9 @@ def to_grayscale(image: QImage) -> QImage:
 def invert_colors(image: QImage) -> QImage:
     """Invert the RGB channels; transparency is left untouched."""
     _require_image(image)
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(pixels.invert(rgb), alpha)
     result = image.copy()
     result.invertPixels(QImage.InvertMode.InvertRgb)
     return result
@@ -142,6 +181,9 @@ def adjust_brightness_contrast(image: QImage, brightness: int = 0, contrast: int
     _require_image(image)
     if brightness == 0 and contrast == 0:
         return image.copy()
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(pixels.brightness_contrast(rgb, brightness, contrast), alpha)
 
     # RGB32 is four bytes per pixel with no padding, so one translation table
     # covers every colour byte of the image.
@@ -234,6 +276,9 @@ def adjust_saturation(image: QImage, amount: int = 0) -> QImage:
     _require_image(image)
     if amount == 0:
         return image.copy()
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(pixels.saturation(rgb, amount), alpha)
 
     factor = max(0.0, 1.0 + amount / 100.0)
     colour = image.convertToFormat(QImage.Format.Format_RGB32)
@@ -319,6 +364,9 @@ def adjust_vibrance(image: QImage, amount: int = 0) -> QImage:
     _require_image(image)
     if amount == 0:
         return image.copy()
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(pixels.vibrance(rgb, amount), alpha)
 
     base = image.convertToFormat(QImage.Format.Format_RGB32)
     weight = _vibrance_weight(image)
@@ -342,6 +390,12 @@ def adjust_colors(
     _require_image(image)
     if not any((brightness, contrast, saturation, vibrance)):
         return image.copy()
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(
+            pixels.adjust_colors(rgb, brightness, contrast, saturation, vibrance),
+            alpha,
+        )
 
     result = image
     if brightness or contrast:
@@ -362,6 +416,8 @@ def histogram(image: QImage, sample_size: int = 256) -> tuple[list[int], list[in
     histogram needs.
     """
     _require_image(image)
+    if depth.is_deep(image):
+        return pixels.histogram_u16(depth.channels16(image), sample_size)
     sample = image
     longest = max(image.width(), image.height())
     if longest > sample_size:
@@ -418,6 +474,9 @@ def equalize(image: QImage) -> QImage:
     handful of C-level copies rather than a Python pass over the pixels.
     """
     _require_image(image)
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(pixels.equalize(rgb), alpha)
     luts = equalize_luts(image)
 
     work = image.convertToFormat(QImage.Format.Format_RGB32)
@@ -456,10 +515,29 @@ MAX_CLIP = 0.01
 BRIGHTEN_LIMIT = 20
 DARKEN_LIMIT = 18
 MOSAIC_BLOCK = 12
-CAPTION_RATIO = 0.055
-CAPTION_POSITIONS = ("top", "center", "bottom")
+TEXT_DEFAULT_RATIO = 0.055
+MIN_TEXT_SIZE = 4
+MAX_TEXT_SIZE = 2000
 QUALITY_FLOOR = 25
 QUALITY_CEILING = 95
+
+
+@dataclass(frozen=True)
+class TextBox:
+    """An editable text block placed on the canvas, in image coordinates.
+
+    ``center`` and ``rotation`` position the block; the text is laid out
+    centred on that point, so the same box paints identically in the canvas
+    preview and in the baked image.
+    """
+
+    text: str
+    center: QPointF
+    font_family: str = ""
+    font_size: int = 64
+    color: str = "#ffffff"
+    opacity: float = 1.0
+    rotation: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -607,6 +685,19 @@ def pixelate_region(image: QImage, rect: QRect, block: int = MOSAIC_BLOCK) -> QI
         raise ValueError("打码区域超出图像范围")
     if block < 2:
         raise ValueError("打码方块不能小于 2 像素")
+    if depth.is_deep(image):
+        rgb, alpha = depth.to_float(image)
+        return depth.from_float(
+            pixels.mosaic(
+                rgb,
+                target.x(),
+                target.y(),
+                target.width(),
+                target.height(),
+                block,
+            ),
+            alpha,
+        )
 
     columns = max(1, target.width() // block)
     rows = max(1, target.height() // block)
@@ -629,67 +720,106 @@ def pixelate_region(image: QImage, rect: QRect, block: int = MOSAIC_BLOCK) -> QI
     return result
 
 
-def _caption_font(image: QImage, size: int | None) -> QFont:
-    font = QFont()
-    font.setPixelSize(size or max(12, round(image.height() * CAPTION_RATIO)))
+def default_text_box(image: QImage) -> TextBox:
+    """A centred starter box sized from the image height."""
+    _require_image(image)
+    return TextBox(
+        text="输入文字",
+        center=QPointF(image.width() / 2.0, image.height() / 2.0),
+        font_family=QFont().family(),
+        font_size=max(12, round(image.height() * TEXT_DEFAULT_RATIO)),
+    )
+
+
+def text_font(box: TextBox) -> QFont:
+    """The font for ``box``; pixel sizes keep the preview and bake identical."""
+    font = QFont(box.font_family) if box.font_family else QFont()
+    font.setPixelSize(max(MIN_TEXT_SIZE, min(MAX_TEXT_SIZE, int(box.font_size))))
     font.setWeight(QFont.Weight.DemiBold)
     return font
 
 
-def _fit_caption(font: QFont, text: str, width: int) -> QFont:
-    """Shrink the font until the caption fits across 92% of the image."""
-    limit = width * 0.92
-    while font.pixelSize() > 8 and QFontMetricsF(font).horizontalAdvance(text) > limit:
-        font.setPixelSize(font.pixelSize() - 1)
-    return font
+def text_lines(box: TextBox) -> list[str]:
+    return box.text.split("\n") or [""]
 
 
-def add_caption(
-    image: QImage,
-    text: str,
-    *,
-    size: int | None = None,
-    position: str = "bottom",
-    color: QColor | None = None,
-) -> QImage:
-    """Draw a centred caption with a dark outline so it reads on any photo."""
-    _require_image(image)
-    caption = text.strip()
-    if not caption:
-        return image.copy()
-    if position not in CAPTION_POSITIONS:
-        raise ValueError(f"未知的文字位置：{position}")
+def text_box_size(box: TextBox) -> QSizeF:
+    """The unrotated size of the laid-out text, in image pixels."""
+    metrics = QFontMetricsF(text_font(box))
+    lines = text_lines(box)
+    width = max((metrics.horizontalAdvance(line) for line in lines), default=0.0)
+    height = metrics.height() + (len(lines) - 1) * metrics.lineSpacing()
+    return QSizeF(width, height)
 
-    font = _fit_caption(_caption_font(image, size), caption, image.width())
+
+def _text_path(box: TextBox, font: QFont) -> QPainterPath:
+    """Text centred on the origin, ready for a caller-supplied transform."""
     metrics = QFontMetricsF(font)
-    text_width = metrics.horizontalAdvance(caption)
-    x = max(0.0, (image.width() - text_width) / 2.0)
-
-    if position == "top":
-        baseline = metrics.height()
-    elif position == "center":
-        baseline = (image.height() + metrics.ascent() - metrics.descent()) / 2.0
-    else:
-        baseline = image.height() - metrics.descent() - max(8.0, metrics.height() * 0.35)
-
+    lines = text_lines(box)
+    height = metrics.height() + (len(lines) - 1) * metrics.lineSpacing()
     path = QPainterPath()
-    path.addText(QPointF(x, baseline), font, caption)
+    baseline = -height / 2.0 + metrics.ascent()
+    for line in lines:
+        if line:
+            advance = metrics.horizontalAdvance(line)
+            path.addText(QPointF(-advance / 2.0, baseline), font, line)
+        baseline += metrics.lineSpacing()
+    return path
+
+
+def paint_text_box(painter: QPainter, box: TextBox) -> None:
+    """Ink ``box`` in image coordinates; callers set translate/rotate/scale."""
+    if not box.text.strip():
+        return
+    font = text_font(box)
+    path = _text_path(box, font)
+    color = QColor(box.color)
+    if not color.isValid():
+        color = QColor(255, 255, 255)
 
     outline = QPen(QColor(0, 0, 0, 170))
     outline.setWidthF(max(2.0, font.pixelSize() / 9.0))
     outline.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
 
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+    painter.setOpacity(max(0.0, min(1.0, box.opacity)))
+    painter.strokePath(path, outline)
+    painter.fillPath(path, color)
+    painter.restore()
+
+
+def draw_text_box(image: QImage, box: TextBox) -> QImage:
+    """Bake ``box`` into a copy of ``image``."""
+    _require_image(image)
+    if not box.text.strip():
+        return image.copy()
+    if depth.is_deep(image):
+        overlay = QImage(image.size(), QImage.Format.Format_ARGB32)
+        overlay.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(overlay)
+        painter.translate(box.center)
+        painter.rotate(box.rotation)
+        paint_text_box(painter, box)
+        painter.end()
+        rgb, alpha = depth.to_float(image)
+        overlay_rgb, overlay_alpha = depth.to_float(overlay)
+        return depth.from_float(pixels.blend_overlay(rgb, overlay_rgb, overlay_alpha), alpha)
+
     result = image.copy()
     painter = QPainter(result)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    painter.strokePath(path, outline)
-    painter.fillPath(path, color or QColor(255, 255, 255))
+    painter.translate(box.center)
+    painter.rotate(box.rotation)
+    paint_text_box(painter, box)
     painter.end()
     return result
 
 
 def encoded_size(image: QImage, image_format: str = "jpg", quality: int = 90) -> int:
     """Bytes the image would take when encoded, without writing a file."""
+    if depth.is_deep(image):
+        image = depth.to_8bit(image)
     buffer = QBuffer()
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
     image.save(buffer, image_format, quality)
@@ -713,6 +843,8 @@ def quality_for_target(
     _require_image(image)
     if target_bytes <= 0:
         raise ValueError("目标体积必须大于 0")
+    if depth.is_deep(image):
+        image = depth.to_8bit(image)
 
     best: int | None = None
     low, high = floor, ceiling

@@ -6,6 +6,7 @@ Keeping bootstrap in a short module makes the packaged executable, the
 
 from __future__ import annotations
 
+import os
 import sys
 
 from PySide6.QtCore import QTimer
@@ -21,6 +22,9 @@ def main(argv: list[str] | None = None) -> int:
     if smoke_test:
         args = [arg for arg in args if arg != "--smoke-test"]
 
+    if smoke_test:
+        # Let the exception hook fail fast instead of opening a modal dialog.
+        os.environ["IMAGE_EDIT_SMOKE_TEST"] = "1"
     app = create_application(args)
     window = MainWindow()
     window.show()

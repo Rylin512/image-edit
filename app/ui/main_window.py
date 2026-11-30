@@ -28,11 +28,17 @@ from PySide6.QtWidgets import (
 )
 
 from app import __version__
-from app.core.commands import ImageOperationCommand, apply_image_operation
+from app.core import depth
+from app.core.codecs import encode_image, format_filter
+from app.core.commands import ImageOperationCommand, apply_exif, apply_image_operation
 from app.core.document import ImageDocument
+from app.core.exif import embed_exif, read_exif, supports_exif_write
+from app.core.formats import is_raw_path, module_available
 from app.core.image_ops import (
-    add_caption,
+    TextBox,
     crop_image,
+    default_text_box,
+    draw_text_box,
     flip_horizontal,
     flip_vertical,
     quality_for_target,
@@ -43,17 +49,24 @@ from app.core.image_ops import (
     suggest_adjustment,
 )
 from app.core.pipeline import ImagePipeline
+from app.core.raw import RawOptions, load_profiles
 from app.ui.actions import ActionRegistry
 from app.ui.canvas import CanvasView
+from app.ui.compress_dialog import CompressDialog
+from app.ui.exif_dialog import ExifDialog
 from app.ui.icons import make_icon
-from app.ui.image_dialogs import AdjustDialog, CaptionDialog, ExportDialog, ResizeDialog
+from app.ui.image_dialogs import AdjustDialog, ExportDialog, ResizeDialog
+from app.ui.raw_dialog import RawDialog
+from app.ui.text_tool import TextToolDialog
 from app.ui.theme import enable_dark_title_bar
 from app.utils.files import (
-    IMAGE_OPEN_FILTER,
     IMAGE_SAVE_FILTER,
+    format_size,
+    image_open_filter,
     is_supported_image,
     save_format_for_path,
     suffix_from_filter,
+    write_bytes_atomically,
 )
 from app.utils.paths import resource_path
 
@@ -96,6 +109,8 @@ class MainWindow(QMainWindow):
         self._crop_menu_button: QToolButton | None = None
         self._adjust_dialog: AdjustDialog | None = None
         self._adjust_values: tuple[int, int, int, int] = (0, 0, 0, 0)
+        self._text_dialog: TextToolDialog | None = None
+        self._last_raw_options = RawOptions()
         self._preview_cache: dict[str, object] = {}
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
@@ -164,9 +179,19 @@ class MainWindow(QMainWindow):
     def _load_path_unchecked(self, path: str | Path) -> bool:
         """Load a file after the caller has already handled unsaved changes."""
         self._cancel_adjust_dialog()
+        self._cancel_text_session()
         target = Path(path)
-        if not self._document.load(target):
-            QMessageBox.warning(self, "打开失败", f"无法打开图片：\n{target}")
+        raw_options = None
+        if is_raw_path(target) and module_available("rawpy"):
+            raw_options, accepted = self._choose_raw_options(target)
+            if not accepted:
+                return False
+        if not self._document.load(target, raw_options=raw_options):
+            detail = self._document.last_error
+            message = f"无法打开图片：\n{target}"
+            if detail:
+                message += f"\n\n{detail}"
+            QMessageBox.warning(self, "打开失败", message)
             return False
 
         self._undo_stack.clear()
@@ -176,6 +201,18 @@ class MainWindow(QMainWindow):
         self._remember_directory(target)
         self.statusBar().showMessage(f"已打开 {target.name}", 5000)
         return True
+
+    def _choose_raw_options(self, target: Path):
+        """Ask for decode settings before handing a RAW file to libraw."""
+        camera_hint = ""
+        metadata = read_exif(target)
+        if metadata is not None:
+            camera_hint = dict(metadata.technical_rows()).get("相机", "")
+        dialog = RawDialog(self._last_raw_options, load_profiles(), camera_hint, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None, False
+        self._last_raw_options = dialog.options
+        return self._last_raw_options, True
 
     def save_to(self, path: str | Path, *, quality: int | None = None) -> bool:
         """Save to an explicit path, reporting failures to the user."""
@@ -197,13 +234,19 @@ class MainWindow(QMainWindow):
         self._undo_stack.setClean()
         self._document.set_modified(False)
         self._remember_directory(target)
-        self.statusBar().showMessage(f"已保存 {target.name}", 5000)
+        message = f"已保存 {target.name}"
+        if self._document.exif is not None and not supports_exif_write(target):
+            message += "（该格式不写入 EXIF）"
+        self.statusBar().showMessage(message, 5000)
         return True
 
     def save(self) -> bool:
         if self._document.is_empty:
             return False
         if self._document.path is None:
+            return self.save_as()
+        if save_format_for_path(self._document.path) is None:
+            # RAW and other read-only containers need a normal image target.
             return self.save_as()
         if not self._confirm_jpeg_alpha(self._document.path):
             return False
@@ -214,7 +257,10 @@ class MainWindow(QMainWindow):
             return False
 
         if self._document.path is not None:
-            start = self._document.path
+            source = self._document.path
+            start = (
+                source if save_format_for_path(source) is not None else source.with_suffix(".png")
+            )
         else:
             start = self._last_directory() / "未命名.png"
 
@@ -235,7 +281,7 @@ class MainWindow(QMainWindow):
         """Warn before flattening transparency into a JPEG."""
         if target.suffix.lower() not in {".jpg", ".jpeg"}:
             return True
-        if not self._document.image.hasAlphaChannel():
+        if not self._document.has_transparency:
             return True
 
         answer = QMessageBox.question(
@@ -252,7 +298,7 @@ class MainWindow(QMainWindow):
             return
 
         path, _ = QFileDialog.getOpenFileName(
-            self, "打开图片", str(self._last_directory()), IMAGE_OPEN_FILTER
+            self, "打开图片", str(self._last_directory()), image_open_filter()
         )
         if path:
             self._load_path_unchecked(path)
@@ -458,17 +504,30 @@ class MainWindow(QMainWindow):
             icon="mosaic",
         )
         registry.create(
-            "image.caption",
-            "加文字(&T)…",
-            slot=self._add_caption,
+            "image.text",
+            "添加文字(&T)…",
+            slot=self._add_text,
             shortcut="T",
-            status_tip="在图片上加一行说明文字或水印",
+            status_tip="在画布上拖动、缩放和旋转文字框",
+        )
+        registry.create(
+            "image.exif",
+            "EXIF 信息(&X)…",
+            slot=self._edit_exif,
+            shortcut=QKeySequence("Ctrl+Shift+E"),
+            status_tip="查看相机信息，编辑描述、作者、版权与 GPS",
         )
         registry.create(
             "file.export_size",
             "导出为指定大小(&E)…",
             slot=self._export_sized,
             status_tip="压缩到能发出去的文件大小",
+        )
+        registry.create(
+            "file.compress",
+            "压缩导出(&C)…",
+            slot=self._compress_export,
+            status_tip="按格式参数重新压缩并导出副本",
         )
 
         registry.create(
@@ -539,7 +598,7 @@ class MainWindow(QMainWindow):
         registry.create_menu("file", "文件(&F)", menubar)
         registry.add("file", "file.open")
         registry.add("file", "file.save", "file.save_as")
-        registry.add("file", "file.export_size")
+        registry.add("file", "file.export_size", "file.compress")
         registry.add_separator("file")
         registry.add("file", "file.exit")
 
@@ -573,7 +632,7 @@ class MainWindow(QMainWindow):
         registry.add_separator("image")
         registry.add("image", "image.auto")
         registry.add_separator("image")
-        registry.add("image", "image.mosaic", "image.caption")
+        registry.add("image", "image.mosaic", "image.text", "image.exif")
 
         registry.create_menu("view", "视图(&V)", menubar)
         registry.add("view", "view.zoom_in", "view.zoom_out")
@@ -669,12 +728,18 @@ class MainWindow(QMainWindow):
         self._canvas.openRequested.connect(self.open_image)
         self._canvas.cropAccepted.connect(self._on_crop_accepted)
         self._canvas.cropCancelled.connect(self._on_crop_cancelled)
+        self._canvas.textChanged.connect(self._on_text_moved)
+        self._canvas.textAccepted.connect(self._on_text_accepted)
+        self._canvas.textCancelled.connect(self._on_text_cancelled)
+        self._canvas.textEditRequested.connect(self._focus_text_editor)
 
     # -- signal handlers -------------------------------------------------
     def _on_image_changed(self) -> None:
         # A live adjustment refers to the previous pixels; drop it rather than
-        # keep previewing against a document that moved underneath it.
+        # keep previewing against a document that moved underneath it. The same
+        # goes for a text frame anchored to the old picture.
         self._cancel_adjust_dialog()
+        self._cancel_text_session()
         self._canvas.set_image(self._document.image, reset_view=False)
         self._update_document_labels()
         self._update_action_states()
@@ -802,21 +867,89 @@ class MainWindow(QMainWindow):
         if self.apply_operation("一键美化", enhance) is not None:
             self.statusBar().showMessage("；".join(advice.notes), 8000)
 
-    def _add_caption(self) -> None:
+    def _edit_exif(self) -> None:
         if self._document.is_empty:
             self.statusBar().showMessage("请先打开一张图片", 3000)
             return
 
-        dialog = CaptionDialog(self)
-        if dialog.exec() != QDialog.DialogCode.Accepted or not dialog.caption:
+        dialog = ExifDialog(self._document.exif, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        text, size, position = dialog.caption, dialog.font_size, dialog.position
-        command = self.apply_operation(
-            "加文字",
-            lambda source: add_caption(source, text, size=size, position=position),
+        command = apply_exif(self._document, self._undo_stack, dialog.metadata)
+        if command is None:
+            self.statusBar().showMessage("EXIF 没有变化", 3000)
+            return
+        self.statusBar().showMessage("EXIF 已更新，保存图片后写入文件", 5000)
+
+    def _add_text(self) -> None:
+        if self._document.is_empty:
+            self.statusBar().showMessage("请先打开一张图片", 3000)
+            return
+        if self._text_dialog is not None:
+            self._text_dialog.focus_text()
+            return
+
+        self._cancel_adjust_dialog()
+        box = default_text_box(self._document.image)
+        self._canvas.begin_text(box)
+
+        dialog = TextToolDialog(box, self)
+        dialog.setModal(False)
+        dialog.changed.connect(self._on_text_controls_changed)
+        dialog.accepted.connect(self._apply_text_session)
+        dialog.rejected.connect(self._cancel_text_session)
+        self._text_dialog = dialog
+        dialog.show()
+        dialog.focus_text(select_all=True)
+        self.statusBar().showMessage(
+            "拖动文字框移动，四角缩放，上方圆点旋转；Enter 应用，Esc 取消", 8000
         )
-        if command is not None:
-            self.statusBar().showMessage(f"已加上「{text}」", 4000)
+
+    def _on_text_controls_changed(self, box: TextBox) -> None:
+        self._canvas.set_text_box(box)
+
+    def _on_text_moved(self, box: TextBox) -> None:
+        if self._text_dialog is not None:
+            self._text_dialog.sync_box(box)
+
+    def _focus_text_editor(self) -> None:
+        if self._text_dialog is not None:
+            self._text_dialog.focus_text()
+
+    def _on_text_accepted(self, box: TextBox) -> None:
+        self._finish_text_session(accept=True, box=box)
+
+    def _on_text_cancelled(self) -> None:
+        self._finish_text_session(accept=False)
+
+    def _apply_text_session(self) -> None:
+        self._finish_text_session(accept=True, box=self._canvas.text_box())
+
+    def _cancel_text_session(self) -> None:
+        if self._text_dialog is None and not self._canvas.is_editing_text:
+            return
+        self._finish_text_session(accept=False)
+
+    def _finish_text_session(self, *, accept: bool, box: TextBox | None = None) -> None:
+        dialog = self._text_dialog
+        if dialog is None and not self._canvas.is_editing_text:
+            return
+        self._text_dialog = None
+        if box is None and self._canvas.is_editing_text:
+            box = self._canvas.text_box()
+        self._canvas.end_text()
+        if dialog is not None:
+            dialog.blockSignals(True)
+            dialog.hide()
+            dialog.deleteLater()
+        if not accept or box is None:
+            return
+        text = box.text.strip()
+        if not text:
+            self.statusBar().showMessage("请先输入文字", 3000)
+            return
+        if self.apply_operation("添加文字", lambda source: draw_text_box(source, box)) is not None:
+            self.statusBar().showMessage(f"已加上「{text.splitlines()[0]}」", 5000)
 
     def _export_sized(self) -> None:
         if self._document.is_empty:
@@ -850,6 +983,65 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 f"已按质量 {quality} 导出（目标 {target // 1024} KB）", 5000
             )
+
+    def _compress_export(self) -> None:
+        if self._document.is_empty:
+            self.statusBar().showMessage("请先打开一张图片", 3000)
+            return
+
+        original_size = 0
+        if self._document.path is not None:
+            try:
+                original_size = self._document.path.stat().st_size
+            except OSError:
+                original_size = 0
+
+        dialog = CompressDialog(self._document.image, original_size, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        encoder = dialog.current_encoder()
+        mode = dialog.current_mode()
+        if encoder is None or not mode:
+            return
+        params = dialog.current_params()
+
+        stem = self._document.path.stem if self._document.path else "未命名"
+        start = self._last_directory() / f"{stem}_压缩{encoder.suffix}"
+        path, _ = QFileDialog.getSaveFileName(self, "压缩导出", str(start), format_filter(encoder))
+        if not path:
+            return
+
+        target = Path(path)
+        if target.suffix.lower() != encoder.suffix:
+            target = target.with_suffix(encoder.suffix)
+
+        error = ""
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            data = encode_image(self._document.image, encoder, mode, params)
+            write_bytes_atomically(target, data)
+        except Exception as exc:  # encoder and filesystem errors share one dialog
+            error = str(exc)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if error:
+            QMessageBox.warning(self, "压缩失败", f"无法写入文件：\n{target}\n\n{error}")
+            return
+
+        if dialog.keep_exif() and self._document.exif is not None and supports_exif_write(target):
+            embed_exif(target, self._document.exif)
+
+        size = target.stat().st_size
+        message = f"已导出 {target.name}（{format_size(size)}"
+        if original_size > 0:
+            difference = original_size - size
+            if difference >= 0:
+                message += f"，节省 {format_size(difference)}"
+            else:
+                message += f"，比原文件大 {format_size(-difference)}"
+        message += "）"
+        self.statusBar().showMessage(message, 6000)
 
     def _resize_image(self) -> None:
         if self._document.is_empty:
@@ -963,7 +1155,11 @@ class MainWindow(QMainWindow):
         )
 
     def _preview_source(self, quality: str) -> QImage:
-        """A copy of the document scaled down for ``quality``."""
+        """A copy of the document scaled down for ``quality``.
+
+        High-depth documents stay 16-bit so the GPU preview shader runs on the
+        same precision as the final commit.
+        """
         document = self._document.image
         longest = max(document.width(), document.height())
         target = PREVIEW_COARSE if quality == "coarse" else self._fine_preview_longest()
@@ -976,12 +1172,17 @@ class MainWindow(QMainWindow):
             return cached[1]
 
         scale = target / longest
-        preview = document.scaled(
-            max(1, round(document.width() * scale)),
-            max(1, round(document.height() * scale)),
-            Qt.AspectRatioMode.IgnoreAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
+        width = max(1, round(document.width() * scale))
+        height = max(1, round(document.height() * scale))
+        if depth.is_deep(document):
+            preview = resize_image(document, width, height)
+        else:
+            preview = document.scaled(
+                width,
+                height,
+                Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
         self._preview_cache[quality] = (target, preview)
         return preview
 
@@ -1050,7 +1251,9 @@ class MainWindow(QMainWindow):
     def _update_document_labels(self) -> None:
         if not self._document.is_empty:
             image = self._document.image
-            self._size_label.setText(f"{image.width()} × {image.height()}")
+            self._size_label.setText(
+                f"{image.width()} × {image.height()} · {depth.bit_depth(image)} 位"
+            )
 
     def _update_action_states(self) -> None:
         has_image = not self._document.is_empty
@@ -1058,6 +1261,7 @@ class MainWindow(QMainWindow):
             "file.save",
             "file.save_as",
             "file.export_size",
+            "file.compress",
             "image.rotate_left",
             "image.rotate_right",
             "image.rotate_180",
@@ -1075,7 +1279,8 @@ class MainWindow(QMainWindow):
             "image.equalize",
             "image.auto",
             "image.mosaic",
-            "image.caption",
+            "image.text",
+            "image.exif",
             "view.zoom_in",
             "view.zoom_out",
             "view.actual_size",
@@ -1158,6 +1363,7 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self._cancel_adjust_dialog()
+        self._cancel_text_session()
         self._save_window_state()
         super().closeEvent(event)
 
