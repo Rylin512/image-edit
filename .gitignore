@@ -221,3 +221,6 @@ __marimo__/
 
 # Keep the PyInstaller spec; the Python template ignores *.spec
 !packaging/*.spec
+
+# pytest temporary trees created inside the workspace
+pytest-of-*/
