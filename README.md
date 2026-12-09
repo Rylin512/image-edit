@@ -59,6 +59,7 @@ image-edit 把「读图 → 编辑 → 保存」做成一个可直接交付的�
 | 均衡化 | 逐通道累计直方图拉伸，低对比照片一键改善 |
 | 一键美化 | 读直方图自动决定亮度 / 对比度 / 自然饱和度，先模拟再应用，避免过曝 |
 | 打码遮挡 | 进入后不预设选区，直接在图上拖出方框；框内像素化，把号码、门牌糊掉 |
+| 智能识别 | 「图像 → 智能识别」：自动/手动人脸裁切（可多选），自动/手动主体抠图（阈值、羽化、反向，带蒙版预览） |
 | 添加文字 | 画布上的文字框可自由拖动、四角缩放、任意旋转；字体、字号、颜色、不透明度实时可调，确认后带描边烘焙进图片 |
 | 按体积导出 | 输入目标大小，二分搜索 JPEG 质量后导出 |
 | 压缩导出 | 有损/无损两种模式，参数随格式动态生成；JPEG 质量/渐进/优化/色度采样，WebP 质量或无损/压缩强度，PNG 压缩级别与 8/16 位，TIFF LZW/Deflate 与 8/16 位；实时估算导出体积 |
@@ -313,6 +314,33 @@ python -m app
 - **导出副本**：先写同目录临时文件再原子替换目标，不改变原文件、不进入撤销栈。
 - **EXIF**：勾选「保留 EXIF 元数据」时写回 JPEG / PNG / WebP；TIFF/BMP 等容器不写入。
 
+### 智能识别（人脸与抠图）
+
+菜单 `图像 → 智能识别` 提供四个入口，全部在画布上确认后再提交，进撤销栈的是一步。
+
+**人脸识别**
+- **自动识别人脸**：检测画面中所有人脸并画出选框，默认全部选中。**单人**场景点一下取消多余的框即可；**多人**场景可以多选，确认后裁成包含所有选中脸的合影——这也是「裁切所选人脸」名字的来源。
+- 点击框切换选中 / 取消；在图上拖动可以补一个漏掉的框；`Enter` 确认，`Esc` 取消。
+- 检测器是插件：装了 `opencv-contrib-python-headless` 时用 Haar 级联（真实照片上可靠，单张 50–100 ms），否则用内置的肤色 + 五官结构检测器。内置检测器在合成人像上准确，真实照片上只给一个最可信结果，宁可少报不误报。
+
+**自动抠图**
+- **自动抠图**：从画面边缘估计背景颜色，结合中心先验与区域生长分离主体，生成蓝色蒙版预览。
+- **手动框选抠图**：先拖出主体范围，再在框内分离，适合主体与背景颜色接近的照片。
+- **阈值**滑杆实时重算边界；**羽化**让边缘平滑；**反向**保留背景。
+- 确认后背景变透明，图片转为带 alpha 的格式，可直接另存为 PNG/WebP。
+
+性能与可靠性：
+
+| 场景 | 耗时 |
+|---|---|
+| 人脸检测（OpenCV 后端，普通照片） | 50–100 ms |
+| 人脸检测（内置回退） | 0.5–1.2 s |
+| 自动抠图（1 MP 合成图） | ≈100 ms |
+| 自动抠图（12 MP 图像） | ≈250 ms |
+
+- 所有检测失败都会自动退回内置实现，不会让界面卡死或抛异常。
+- 测试覆盖：`tests/test_recognition.py`（算法与暴力参考实现比对）、`tests/test_recognition_ui.py`（完整交互流程）、`tests/test_faces_dataset.py`（公开照片样本，`tests/data/faces/`）。
+
 ### RAW 与扩展格式
 
 - 安装 `requirements-optional.txt`（或 `pip install .[all]`）后，打开对话框、拖放与格式过滤器会自动包含 RAW 与扩展格式。
@@ -349,6 +377,8 @@ image-edit/
 │   │   ├── filters.py       # 降噪：均值 / 高斯 / 中值（Qt 合成，无 Python 逐像素循环）
 │   │   ├── gpu_pipeline.py  # 离屏 OpenGL 着色器实现同一批操作
 │   │   ├── pipeline.py      # GPU / CPU 调度与自动回退
+│   │   ├── faces.py         # 人脸检测：肤色 + 五官结构的内置检测器，OpenCV 插件优先
+│   │   ├── cutout.py        # 自动抠图：边缘背景建模、中心先验、区域生长与行游程形态学
 │   │   └── image_ops.py     # 纯函数：变换 / 调色 / 均衡化 / 一键美化 / 马赛克 / 文字框；8 位与 16 位分支
 │   ├── ui/
 │   │   ├── main_window.py   # 菜单、工具栏、状态栏、文件读写、窗口状态
@@ -356,6 +386,9 @@ image-edit/
 │   │   ├── crop.py          # 裁剪覆盖层：选区、控制点、比例锁定、应用/取消
 │   │   ├── histogram.py     # 右上角 RGB 直方图浮层（QPainter 自绘）
 │   │   ├── gpu.py           # 可选的 OpenGL 视口检测与创建（失败即回退）
+│   │   ├── recognition.py   # 识别覆盖层：人脸框选择、补框拖拽、蒙版预览
+│   │   ├── recognition_panel.py # 识别浮层面板：模式切换、阈值 / 羽化 / 反向
+│   │   ├── recognition_session.py # 识别会话：流向菜单与撤销栈的那一层
 │   │   ├── image_dialogs.py # 调整尺寸、色彩调整对话框（后者带实时预览）
 │   │   ├── text_tool.py     # 文字框覆盖层与属性对话框：拖动 / 缩放 / 旋转 / 样式
 │   │   ├── exif_dialog.py   # EXIF 信息：拍摄参数只读，常用字段可编辑
@@ -369,7 +402,8 @@ image-edit/
 │   │   ├── logging.py       # 1 MB × 3 滚动日志
 │   │   └── paths.py         # 应用数据目录、PyInstaller 资源路径
 │   └── resources/           # icon.png / icon.ico
-├── tests/                   # 248 个测试：文档、命令、图像操作、位深、像素运算、降噪、管线、EXIF、文字框、格式、编码、压缩、RAW 配置、裁剪、画布、主窗口、启动
+├── tests/                   # 277 个测试：文档、命令、图像操作、位深、像素运算、降噪、管线、EXIF、文字框、格式、编码、压缩、RAW 配置、人脸与抠图、裁剪、画布、主窗口、启动
+├── tests/data/faces/        # 公开照片样本与参考检测框，供检测器回归测试使用
 ├── scripts/
 │   ├── launch.py            # run.bat 的引导：虚拟环境、依赖哈希、启动
 │   └── make_icon.py         # 生成 PNG 与多尺寸 ICO
@@ -511,6 +545,37 @@ register_decoder(
 - 返回的像素最好已经摆正；应用了方向元数据时把 `orientation_applied` 设为 `True`，文档会把 EXIF 方向标记归一化，避免二次旋转。
 - 同一后缀可以注册多个解码器，可用的优先，其余按 `priority` 排序。
 - 解码失败抛异常即可，窗口会把异常文本显示在打开失败的提示里。
+
+### 添加一种人脸检测器
+
+人脸检测器和解码器一样是注册表：`app/core/faces.py` 里的 `FaceDetectorSpec` 描述「需要哪个可选模块」和「怎么检测」，`detect_faces()` 会挑可用的最高优先级实现，任何异常都退回内置检测器。
+
+```python
+from app.core.faces import Face, FaceDetectorSpec, register_detector
+
+
+def detect_mine(image) -> list[Face]:
+    boxes = my_model.detect(image)  # [(x, y, w, h, confidence), ...]
+    return [Face(rect=QRect(x, y, w, h), score=conf, detector="mine") for x, y, w, h, conf in boxes]
+
+
+register_detector(
+    FaceDetectorSpec(
+        key="mine",
+        label="我的模型",
+        detect=detect_mine,
+        module="my_face_model",
+        hint="pip install my-face-model",
+        priority=200,
+    )
+)
+```
+
+约定：
+
+- 返回的 `rect` 必须落在图像范围内、长宽比接近 1:1；
+- 函数抛出异常时，`detect_faces()` 会记录日志并尝试下一个检测器，所以不用担心模型加载失败；
+- 测试里可以用 `detector="builtin"` 显式指定后端，保证结果不受机器上是否装了 OpenCV 影响。
 
 ### 添加一种压缩编码
 

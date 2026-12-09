@@ -57,10 +57,12 @@ from app.ui.exif_dialog import ExifDialog
 from app.ui.icons import make_icon
 from app.ui.image_dialogs import AdjustDialog, ExportDialog, ResizeDialog
 from app.ui.raw_dialog import RawDialog
+from app.ui.recognition_session import RecognitionMixin
 from app.ui.text_tool import TextToolDialog
 from app.ui.theme import enable_dark_title_bar
 from app.utils.files import (
     IMAGE_SAVE_FILTER,
+    can_write_in_place,
     format_size,
     image_open_filter,
     is_supported_image,
@@ -92,7 +94,7 @@ PREVIEW_FINE = 1400
 PREVIEW_FINE_MAX = 1800
 
 
-class MainWindow(QMainWindow):
+class MainWindow(RecognitionMixin, QMainWindow):
     """Shell that owns the document, undo stack and canvas."""
 
     UNDO_LIMIT = 20
@@ -136,6 +138,7 @@ class MainWindow(QMainWindow):
         self._build_menus()
         self._build_toolbar()
         self._build_status_bar()
+        self._build_recognition_panel()
         self._connect_signals()
         self._restore_window_state()
 
@@ -245,8 +248,9 @@ class MainWindow(QMainWindow):
             return False
         if self._document.path is None:
             return self.save_as()
-        if save_format_for_path(self._document.path) is None:
-            # RAW and other read-only containers need a normal image target.
+        if not can_write_in_place(self._document.path):
+            # RAW containers and read-only files cannot be overwritten; send
+            # the user straight to "save as" instead of failing on a warning.
             return self.save_as()
         if not self._confirm_jpeg_alpha(self._document.path):
             return False
@@ -511,6 +515,36 @@ class MainWindow(QMainWindow):
             status_tip="在画布上拖动、缩放和旋转文字框",
         )
         registry.create(
+            "image.face_auto",
+            "自动识别人脸",
+            slot=self._begin_face_auto,
+            status_tip="检测画面中的人脸，可单选或多选后裁切",
+            icon="face",
+        )
+        registry.create(
+            "image.face_manual",
+            "手动框选人脸",
+            slot=self._begin_face_manual,
+            status_tip="自己框出一张脸，交给程序裁切",
+            icon="face",
+        )
+        registry.create(
+            "image.cutout_auto",
+            "自动抠图",
+            slot=self._begin_cutout_auto,
+            shortcut="Q",
+            status_tip="自动找出主要物体并抠出前景",
+            icon_text="抠图",
+            icon="cutout",
+        )
+        registry.create(
+            "image.cutout_manual",
+            "手动框选抠图",
+            slot=self._begin_cutout_manual,
+            status_tip="框出主体范围再自动分离前景",
+            icon="cutout",
+        )
+        registry.create(
             "image.exif",
             "EXIF 信息(&X)…",
             slot=self._edit_exif,
@@ -632,6 +666,18 @@ class MainWindow(QMainWindow):
         registry.add_separator("image")
         registry.add("image", "image.auto")
         registry.add_separator("image")
+        registry.create_submenu("image.recognise", "智能识别", image_menu)
+        registry.add(
+            "image.recognise",
+            "image.face_auto",
+            "image.face_manual",
+        )
+        registry.add_separator("image.recognise")
+        registry.add(
+            "image.recognise",
+            "image.cutout_auto",
+            "image.cutout_manual",
+        )
         registry.add("image", "image.mosaic", "image.text", "image.exif")
 
         registry.create_menu("view", "视图(&V)", menubar)
@@ -732,6 +778,10 @@ class MainWindow(QMainWindow):
         self._canvas.textAccepted.connect(self._on_text_accepted)
         self._canvas.textCancelled.connect(self._on_text_cancelled)
         self._canvas.textEditRequested.connect(self._focus_text_editor)
+        self._canvas.recognitionAccepted.connect(self._on_recognition_accepted)
+        self._canvas.recognitionCancelled.connect(self._on_recognition_cancelled)
+        self._canvas.recognitionSeedPicked.connect(self._on_recognition_seed)
+        self._canvas.recognitionBoxDrawn.connect(self._on_recognition_box)
 
     # -- signal handlers -------------------------------------------------
     def _on_image_changed(self) -> None:
@@ -740,6 +790,7 @@ class MainWindow(QMainWindow):
         # goes for a text frame anchored to the old picture.
         self._cancel_adjust_dialog()
         self._cancel_text_session()
+        self._cancel_recognition_session()
         self._canvas.set_image(self._document.image, reset_view=False)
         self._update_document_labels()
         self._update_action_states()
@@ -1281,6 +1332,10 @@ class MainWindow(QMainWindow):
             "image.mosaic",
             "image.text",
             "image.exif",
+            "image.face_auto",
+            "image.face_manual",
+            "image.cutout_auto",
+            "image.cutout_manual",
             "view.zoom_in",
             "view.zoom_out",
             "view.actual_size",
@@ -1364,6 +1419,7 @@ class MainWindow(QMainWindow):
             return
         self._cancel_adjust_dialog()
         self._cancel_text_session()
+        self._cancel_recognition_session()
         self._save_window_state()
         super().closeEvent(event)
 

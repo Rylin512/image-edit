@@ -61,6 +61,18 @@ def save_format_for_path(path: str | Path) -> str | None:
     return _SAVE_FORMATS.get(Path(path).suffix.lower())
 
 
+def can_write_in_place(path: str | Path) -> bool:
+    """True when ``path`` is a format this app can overwrite by saving.
+
+    RAW containers and other decode-only formats open fine but cannot be
+    rewritten, so the window sends those saves to "save as" instead.
+    """
+    target = Path(path)
+    if not target.is_file():
+        return False
+    return save_format_for_path(target) is not None and os.access(target, os.W_OK)
+
+
 def format_size(size: int) -> str:
     """Human-readable byte count for status messages."""
     if size < 1024:

@@ -1,0 +1,11 @@
+{
+  "_comment": "Public sample photos used to check face detection. Boxes are the OpenCV reference detections, in pixels, after evaluation on 2026-12-09.",
+  "sources": {
+    "lena.jpg": "https://raw.githubusercontent.com/opencv/opencv/4.x/samples/data/lena.jpg",
+    "messenger.jpg": "https://raw.githubusercontent.com/opencv/opencv/4.x/samples/data/messi5.jpg"
+  },
+  "samples": {
+    "lena.jpg": {"faces": 1, "boxes": [[220, 204, 167, 167]]},
+    "messenger.jpg": {"faces": 1, "boxes": [[227, 94, 37, 37]]}
+  }
+}

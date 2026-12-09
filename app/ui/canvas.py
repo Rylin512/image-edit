@@ -54,6 +54,7 @@ from app.core.image_ops import TextBox
 from app.ui.crop import CropOverlay
 from app.ui.gpu import create_viewport
 from app.ui.histogram import HistogramView
+from app.ui.recognition import RecognitionOverlay
 from app.ui.text_tool import TextOverlay
 
 
@@ -69,6 +70,10 @@ class CanvasView(QGraphicsView):
     textCancelled = Signal()
     textChanged = Signal(object)  # TextBox moved/scaled/rotated on the canvas
     textEditRequested = Signal()  # double click: focus the properties dialog
+    recognitionAccepted = Signal()
+    recognitionCancelled = Signal()
+    recognitionSeedPicked = Signal(int, int, bool)  # x, y in image pixels, True = foreground
+    recognitionBoxDrawn = Signal(object)  # QRectF in image pixels
 
     MIN_ZOOM = 0.01
     MAX_ZOOM = 32.0
@@ -123,6 +128,7 @@ class CanvasView(QGraphicsView):
         self._drop_alpha = 0.0
         self._crop_active = False
         self._text_active = False
+        self._recognition_active = False
         self._grid_brush = self._make_grid_brush()
 
         self._zoom_animation = QVariantAnimation(self)
@@ -166,6 +172,13 @@ class CanvasView(QGraphicsView):
         self._text_overlay.changed.connect(self.textChanged.emit)
         self._text_overlay.editRequested.connect(self.textEditRequested.emit)
 
+        self._recognition_overlay = RecognitionOverlay(self.viewport(), self)
+        self._recognition_overlay.accepted.connect(self._on_recognition_accepted)
+        self._recognition_overlay.cancelled.connect(self._on_recognition_cancelled)
+        self._recognition_overlay.boxChanged.connect(self._on_recognition_box)
+        self._recognition_overlay.seedPicked.connect(self.recognitionSeedPicked.emit)
+        self._recognition_overlay.hide()
+
     def set_gpu_viewport(self, enabled: bool) -> bool:
         """Switch the viewport between software and OpenGL rendering.
 
@@ -188,6 +201,8 @@ class CanvasView(QGraphicsView):
             self.cancel_crop()
         if self._text_active:
             self.cancel_text()
+        if self._recognition_active:
+            self.cancel_recognition()
         self.setViewport(viewport)
         self._gpu_viewport = enabled
         self._create_overlays()
@@ -346,6 +361,80 @@ class CanvasView(QGraphicsView):
         self._update_cursor()
         self.setFocus()
         self.textCancelled.emit()
+
+    # -- face / subject recognition --------------------------------------
+    @property
+    def is_recognising(self) -> bool:
+        return self._recognition_active
+
+    @property
+    def recognition_overlay(self) -> RecognitionOverlay:
+        return self._recognition_overlay
+
+    def begin_faces(self, faces: list, *, accept_label: str | None = None, hint: str = "") -> None:
+        """Fit the image and show face boxes the user can pick from."""
+        self._prepare_recognition()
+        self._recognition_active = True
+        self._recognition_overlay.reset()
+        self._recognition_overlay.start_faces(faces, accept_label=accept_label, hint=hint)
+
+    def begin_subject(
+        self,
+        mask: QImage | None,
+        *,
+        coverage: float = 0.0,
+        accept_label: str = "应用抠图",
+        hint: str = "",
+    ) -> None:
+        """Fit the image and show a subject mask preview."""
+        self._prepare_recognition()
+        self._recognition_active = True
+        self._recognition_overlay.reset()
+        self._recognition_overlay.start_subject(
+            mask, coverage=coverage, accept_label=accept_label, hint=hint
+        )
+
+    def _prepare_recognition(self) -> None:
+        if not self.has_image:
+            return
+        if self._crop_active:
+            self.cancel_crop()
+        if self._text_active:
+            self.cancel_text()
+        self._panning = False
+        self.finish_animations()
+        self._fit_now()
+
+    def end_recognition(self) -> None:
+        if self._recognition_active or self._recognition_overlay.is_active:
+            self._recognition_active = False
+            self._recognition_overlay.end()
+            self._update_cursor()
+            self.setFocus()
+
+    def cancel_recognition(self) -> None:
+        if self._recognition_active:
+            self._recognition_overlay.cancel()
+
+    def _on_recognition_accepted(self) -> None:
+        self._recognition_active = False
+        self._update_cursor()
+        self.setFocus()
+        self.recognitionAccepted.emit()
+
+    def _on_recognition_cancelled(self) -> None:
+        self._recognition_active = False
+        self._update_cursor()
+        self.setFocus()
+        self.recognitionCancelled.emit()
+
+    def _on_recognition_box(self, rect) -> None:
+        # A box drawn in subject mode is a request to segment inside it; for
+        # faces it is the manual crop, so the confirm button must light up.
+        if rect is not None:
+            self._recognition_overlay._sync_button()
+        self.recognitionBoxDrawn.emit(rect)
+        self.viewport().update()
 
     def advance_zoom_animation(self, fraction: float) -> None:
         """Jump within a running zoom animation (tests, screenshots)."""
@@ -755,6 +844,9 @@ class CanvasView(QGraphicsView):
         if self._crop_active:
             self._crop_overlay.setGeometry(self.viewport().rect())
             self._crop_overlay.update()
+        if self._recognition_active:
+            self._recognition_overlay.setGeometry(self.viewport().rect())
+            self._recognition_overlay.update()
         if self._text_active:
             self._text_overlay.setGeometry(self.viewport().rect())
             self._text_overlay.update()
