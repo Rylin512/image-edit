@@ -666,18 +666,20 @@ class MainWindow(RecognitionMixin, QMainWindow):
         registry.add_separator("image")
         registry.add("image", "image.auto")
         registry.add_separator("image")
-        registry.create_submenu("image.recognise", "智能识别", image_menu)
+        # Face and cut-out live directly in the menu: they are the headline
+        # features, not a hidden submenu.
         registry.add(
-            "image.recognise",
+            "image",
             "image.face_auto",
             "image.face_manual",
         )
-        registry.add_separator("image.recognise")
+        registry.add_separator("image")
         registry.add(
-            "image.recognise",
+            "image",
             "image.cutout_auto",
             "image.cutout_manual",
         )
+        registry.add_separator("image")
         registry.add("image", "image.mosaic", "image.text", "image.exif")
 
         registry.create_menu("view", "视图(&V)", menubar)

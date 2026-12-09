@@ -1,0 +1,839 @@
+{
+ "_comment": "50 single-face portrait photos from Pexels (free licence). Screened so each contains exactly one confident face; the reference boxes come from SCRFD.",
+ "_source": "https://images.pexels.com/photos/{id}/pexels-photo-{id}.jpeg",
+ "samples": {
+  "portrait_01.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     453,
+     145,
+     110,
+     130
+    ]
+   ],
+   "score": 0.887,
+   "source_pexels_id": 1112400,
+   "size": [
+    900,
+    1330
+   ]
+  },
+  "portrait_02.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     328,
+     53,
+     198,
+     286
+    ]
+   ],
+   "score": 0.864,
+   "source_pexels_id": 1222271,
+   "size": [
+    900,
+    600
+   ]
+  },
+  "portrait_03.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     356,
+     232,
+     135,
+     177
+    ]
+   ],
+   "score": 0.898,
+   "source_pexels_id": 1239291,
+   "size": [
+    900,
+    600
+   ]
+  },
+  "portrait_04.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     208,
+     276,
+     182,
+     240
+    ]
+   ],
+   "score": 0.891,
+   "source_pexels_id": 164799,
+   "size": [
+    900,
+    1229
+   ]
+  },
+  "portrait_05.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     632,
+     104,
+     123,
+     154
+    ]
+   ],
+   "score": 0.858,
+   "source_pexels_id": 177808,
+   "size": [
+    900,
+    536
+   ]
+  },
+  "portrait_06.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     322,
+     187,
+     219,
+     318
+    ]
+   ],
+   "score": 0.892,
+   "source_pexels_id": 226994,
+   "size": [
+    900,
+    1350
+   ]
+  },
+  "portrait_07.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     482,
+     250,
+     201,
+     304
+    ]
+   ],
+   "score": 0.865,
+   "source_pexels_id": 253105,
+   "size": [
+    900,
+    1350
+   ]
+  },
+  "portrait_08.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     304,
+     159,
+     194,
+     264
+    ]
+   ],
+   "score": 0.858,
+   "source_pexels_id": 257801,
+   "size": [
+    900,
+    1381
+   ]
+  },
+  "portrait_09.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     166,
+     196,
+     94,
+     122
+    ]
+   ],
+   "score": 0.88,
+   "source_pexels_id": 275075,
+   "size": [
+    900,
+    675
+   ]
+  },
+  "portrait_10.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     392,
+     245,
+     130,
+     139
+    ]
+   ],
+   "score": 0.88,
+   "source_pexels_id": 275884,
+   "size": [
+    900,
+    1205
+   ]
+  },
+  "portrait_11.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     518,
+     240,
+     240,
+     347
+    ]
+   ],
+   "score": 0.853,
+   "source_pexels_id": 276999,
+   "size": [
+    900,
+    1349
+   ]
+  },
+  "portrait_12.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     408,
+     95,
+     90,
+     101
+    ]
+   ],
+   "score": 0.886,
+   "source_pexels_id": 288228,
+   "size": [
+    900,
+    600
+   ]
+  },
+  "portrait_13.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     333,
+     376,
+     116,
+     147
+    ]
+   ],
+   "score": 0.865,
+   "source_pexels_id": 290520,
+   "size": [
+    900,
+    1350
+   ]
+  },
+  "portrait_14.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     299,
+     67,
+     286,
+     389
+    ]
+   ],
+   "score": 0.895,
+   "source_pexels_id": 294795,
+   "size": [
+    900,
+    600
+   ]
+  },
+  "portrait_15.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     246,
+     40,
+     285,
+     404
+    ]
+   ],
+   "score": 0.863,
+   "source_pexels_id": 294814,
+   "size": [
+    900,
+    600
+   ]
+  },
+  "portrait_16.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     313,
+     32,
+     313,
+     450
+    ]
+   ],
+   "score": 0.875,
+   "source_pexels_id": 294845,
+   "size": [
+    900,
+    600
+   ]
+  },
+  "portrait_17.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     431,
+     108,
+     128,
+     173
+    ]
+   ],
+   "score": 0.888,
+   "source_pexels_id": 295564,
+   "size": [
+    900,
+    506
+   ]
+  },
+  "portrait_18.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     437,
+     167,
+     94,
+     135
+    ]
+   ],
+   "score": 0.87,
+   "source_pexels_id": 354658,
+   "size": [
+    900,
+    1350
+   ]
+  },
+  "portrait_19.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     387,
+     320,
+     93,
+     118
+    ]
+   ],
+   "score": 0.86,
+   "source_pexels_id": 365398,
+   "size": [
+    900,
+    1419
+   ]
+  },
+  "portrait_20.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     433,
+     91,
+     131,
+     175
+    ]
+   ],
+   "score": 0.914,
+   "source_pexels_id": 371191,
+   "size": [
+    900,
+    600
+   ]
+  },
+  "portrait_21.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     326,
+     328,
+     141,
+     179
+    ]
+   ],
+   "score": 0.872,
+   "source_pexels_id": 371204,
+   "size": [
+    900,
+    1350
+   ]
+  },
+  "portrait_22.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     502,
+     78,
+     177,
+     196
+    ]
+   ],
+   "score": 0.857,
+   "source_pexels_id": 371941,
+   "size": [
+    900,
+    601
+   ]
+  },
+  "portrait_23.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     166,
+     456,
+     115,
+     127
+    ]
+   ],
+   "score": 0.862,
+   "source_pexels_id": 378208,
+   "size": [
+    900,
+    1350
+   ]
+  },
+  "portrait_24.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     387,
+     215,
+     101,
+     128
+    ]
+   ],
+   "score": 0.853,
+   "source_pexels_id": 393168,
+   "size": [
+    900,
+    600
+   ]
+  },
+  "portrait_25.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     416,
+     644,
+     92,
+     116
+    ]
+   ],
+   "score": 0.868,
+   "source_pexels_id": 412802,
+   "size": [
+    900,
+    1196
+   ]
+  },
+  "portrait_26.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     521,
+     162,
+     96,
+     124
+    ]
+   ],
+   "score": 0.906,
+   "source_pexels_id": 413925,
+   "size": [
+    900,
+    600
+   ]
+  },
+  "portrait_27.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     152,
+     122,
+     383,
+     514
+    ]
+   ],
+   "score": 0.873,
+   "source_pexels_id": 414000,
+   "size": [
+    900,
+    946
+   ]
+  },
+  "portrait_28.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     224,
+     252,
+     92,
+     130
+    ]
+   ],
+   "score": 0.866,
+   "source_pexels_id": 415306,
+   "size": [
+    900,
+    950
+   ]
+  },
+  "portrait_29.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     300,
+     123,
+     270,
+     368
+    ]
+   ],
+   "score": 0.911,
+   "source_pexels_id": 415829,
+   "size": [
+    900,
+    793
+   ]
+  },
+  "portrait_30.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     438,
+     299,
+     90,
+     117
+    ]
+   ],
+   "score": 0.881,
+   "source_pexels_id": 469770,
+   "size": [
+    900,
+    1600
+   ]
+  },
+  "portrait_31.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     183,
+     191,
+     97,
+     127
+    ]
+   ],
+   "score": 0.874,
+   "source_pexels_id": 514761,
+   "size": [
+    900,
+    1350
+   ]
+  },
+  "portrait_32.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     493,
+     110,
+     256,
+     330
+    ]
+   ],
+   "score": 0.874,
+   "source_pexels_id": 51792,
+   "size": [
+    900,
+    600
+   ]
+  },
+  "portrait_33.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     590,
+     75,
+     138,
+     175
+    ]
+   ],
+   "score": 0.858,
+   "source_pexels_id": 51798,
+   "size": [
+    900,
+    600
+   ]
+  },
+  "portrait_34.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     496,
+     164,
+     92,
+     130
+    ]
+   ],
+   "score": 0.876,
+   "source_pexels_id": 532296,
+   "size": [
+    900,
+    1354
+   ]
+  },
+  "portrait_35.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     204,
+     143,
+     521,
+     703
+    ]
+   ],
+   "score": 0.865,
+   "source_pexels_id": 532541,
+   "size": [
+    900,
+    1350
+   ]
+  },
+  "portrait_36.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     307,
+     161,
+     147,
+     200
+    ]
+   ],
+   "score": 0.9,
+   "source_pexels_id": 545637,
+   "size": [
+    900,
+    1440
+   ]
+  },
+  "portrait_37.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     361,
+     211,
+     141,
+     179
+    ]
+   ],
+   "score": 0.9,
+   "source_pexels_id": 553316,
+   "size": [
+    900,
+    1350
+   ]
+  },
+  "portrait_38.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     305,
+     250,
+     301,
+     446
+    ]
+   ],
+   "score": 0.869,
+   "source_pexels_id": 561196,
+   "size": [
+    900,
+    1200
+   ]
+  },
+  "portrait_39.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     248,
+     107,
+     380,
+     520
+    ]
+   ],
+   "score": 0.856,
+   "source_pexels_id": 614810,
+   "size": [
+    900,
+    769
+   ]
+  },
+  "portrait_40.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     359,
+     205,
+     127,
+     190
+    ]
+   ],
+   "score": 0.864,
+   "source_pexels_id": 617243,
+   "size": [
+    900,
+    1350
+   ]
+  },
+  "portrait_41.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     432,
+     270,
+     100,
+     126
+    ]
+   ],
+   "score": 0.889,
+   "source_pexels_id": 67199,
+   "size": [
+    900,
+    1350
+   ]
+  },
+  "portrait_42.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     389,
+     100,
+     149,
+     191
+    ]
+   ],
+   "score": 0.867,
+   "source_pexels_id": 69301,
+   "size": [
+    900,
+    600
+   ]
+  },
+  "portrait_43.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     357,
+     365,
+     108,
+     137
+    ]
+   ],
+   "score": 0.851,
+   "source_pexels_id": 714166,
+   "size": [
+    900,
+    1200
+   ]
+  },
+  "portrait_44.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     382,
+     96,
+     183,
+     246
+    ]
+   ],
+   "score": 0.868,
+   "source_pexels_id": 733872,
+   "size": [
+    900,
+    600
+   ]
+  },
+  "portrait_45.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     267,
+     118,
+     143,
+     170
+    ]
+   ],
+   "score": 0.88,
+   "source_pexels_id": 752590,
+   "size": [
+    900,
+    1350
+   ]
+  },
+  "portrait_46.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     261,
+     363,
+     308,
+     410
+    ]
+   ],
+   "score": 0.856,
+   "source_pexels_id": 774909,
+   "size": [
+    900,
+    1350
+   ]
+  },
+  "portrait_47.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     380,
+     164,
+     101,
+     122
+    ]
+   ],
+   "score": 0.876,
+   "source_pexels_id": 792538,
+   "size": [
+    900,
+    679
+   ]
+  },
+  "portrait_48.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     370,
+     129,
+     162,
+     225
+    ]
+   ],
+   "score": 0.878,
+   "source_pexels_id": 91227,
+   "size": [
+    900,
+    523
+   ]
+  },
+  "portrait_49.jpg": {
+   "faces": 1,
+   "boxes": [
+    [
+     274,
+     141,
+     284,
+     318
+    ]
+   ],
+   "score": 0.852,
+   "source_pexels_id": 928100,
+   "size": [
+    900,
+    600
+   ]
+  }
+ }
+}

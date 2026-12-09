@@ -59,7 +59,7 @@ image-edit 把「读图 → 编辑 → 保存」做成一个可直接交付的�
 | 均衡化 | 逐通道累计直方图拉伸，低对比照片一键改善 |
 | 一键美化 | 读直方图自动决定亮度 / 对比度 / 自然饱和度，先模拟再应用，避免过曝 |
 | 打码遮挡 | 进入后不预设选区，直接在图上拖出方框；框内像素化，把号码、门牌糊掉 |
-| 智能识别 | 「图像 → 智能识别」：自动/手动人脸裁切（可多选），自动/手动主体抠图（阈值、羽化、反向，带蒙版预览） |
+| 人脸识别与抠图 | 直接放在「图像」菜单：自动/手动人脸裁切（可多选），自动/手动主体抠图（阈值、羽化、反向，带蒙版预览）；精度见「智能识别」一节 |
 | 添加文字 | 画布上的文字框可自由拖动、四角缩放、任意旋转；字体、字号、颜色、不透明度实时可调，确认后带描边烘焙进图片 |
 | 按体积导出 | 输入目标大小，二分搜索 JPEG 质量后导出 |
 | 压缩导出 | 有损/无损两种模式，参数随格式动态生成；JPEG 质量/渐进/优化/色度采样，WebP 质量或无损/压缩强度，PNG 压缩级别与 8/16 位，TIFF LZW/Deflate 与 8/16 位；实时估算导出体积 |
@@ -192,21 +192,25 @@ run.bat --console        :: 附带控制台启动，方便看报错
 run.bat --prepare-only   :: 只准备虚拟环境，不启动应用
 ```
 
-### 可选组件：RAW 与扩展格式
+### 可选组件：RAW、扩展格式与人脸检测
 
-基础安装保持零额外依赖。需要相机 RAW 或更多容器时，在同一个环境里安装：
+基础安装保持零额外依赖。需要相机 RAW、更多容器格式或可靠的人脸检测时，在同一个环境里安装：
 
 ```bash
 pip install -r requirements-optional.txt
 # 或者按需安装：
 pip install ".[formats]"   # Pillow：WebP 无损、TIFF LZW/Deflate、AVIF/PSD/JPEG 2000 等
 pip install ".[raw]"       # rawpy（NumPy 已在基础依赖中）：DNG、CR2/CR3、ARW、NEF、RAF、ORF、RW2……
+pip install ".[models]"    # onnxruntime：启用随程序打包的 SCRFD 人脸检测与 u2netp 抠图模型（强烈推荐）
+pip install ".[faces]"     # opencv-contrib-python-headless：Haar 回退检测器
 pip install ".[all]"
 ```
 
 - RAW 解码由 libraw（rawpy）完成，输出 16 位 sRGB；编辑在 float32 上进行，保存为 16 位 PNG/TIFF 时保留位深。
 - HEIF/HEIC 需要 `pip install pillow-heif`，JPEG XL 需要 `pip install pillow-jxl-plugin`；安装后格式过滤器会自动出现对应分组。
 - 未安装依赖时打开对应文件会提示缺哪个组件；拖放仍然会识别后缀并给出同样的提示。
+
+> **关于人脸检测与抠图**：`onnxruntime` 是关键的一个包。装了它就用随程序打包的 SCRFD（人脸，16 MB）和 u2netp（抠图，4.4 MB）模型；不装则分别退回 OpenCV Haar 和颜色算法，实测两者的精度差距很大（见「智能识别」）。普通 `opencv-python-headless` 从 5.x 起已移除 Haar 级联，需要装 contrib 版。
 
 ### 开发模式
 
@@ -316,30 +320,38 @@ python -m app
 
 ### 智能识别（人脸与抠图）
 
-菜单 `图像 → 智能识别` 提供四个入口，全部在画布上确认后再提交，进撤销栈的是一步。
+`图像` 菜单直接提供四个入口（不再收在子菜单里），全部在画布上确认后再提交，进撤销栈的是一步。
 
 **人脸识别**
 - **自动识别人脸**：检测画面中所有人脸并画出选框，默认全部选中。**单人**场景点一下取消多余的框即可；**多人**场景可以多选，确认后裁成包含所有选中脸的合影——这也是「裁切所选人脸」名字的来源。
 - 点击框切换选中 / 取消；在图上拖动可以补一个漏掉的框；`Enter` 确认，`Esc` 取消。
-- 检测器是插件：装了 `opencv-contrib-python-headless` 时用 Haar 级联（真实照片上可靠，单张 50–100 ms），否则用内置的肤色 + 五官结构检测器。内置检测器在合成人像上准确，真实照片上只给一个最可信结果，宁可少报不误报。
+- **检测器是三级插件**：内置的 SCRFD 模型（随程序打包，需 `onnxruntime`）→ OpenCV Haar 级联（`opencv-contrib-python-headless`）→ 不依赖任何组件的肤色检测器。
+
+在带人工标注的 PASCAL VOC 样本上实测（5 张合影、25 张人脸）：
+
+| 后端 | 精确率 | 召回率 | 单张耗时 |
+|---|---|---|---|
+| **SCRFD（推荐）** | **1.00** | **1.00** | 25/25 命中，288 px 输入时约 120 ms |
+| OpenCV Haar | 0.92 | 0.96 | 25–33 ms |
+| 内置肤色检测器 | 1.00（只报 1 个） | ≤ 0.08 | 0.3–1.1 s |
 
 **自动抠图**
-- **自动抠图**：从画面边缘估计背景颜色，结合中心先验与区域生长分离主体，生成蓝色蒙版预览。
+- **自动抠图**：装了 `onnxruntime` 时用随程序打包的 u2netp（4.4 MB）模型分割主体，否则退回「边缘背景建模 + 区域生长」的颜色算法。
 - **手动框选抠图**：先拖出主体范围，再在框内分离，适合主体与背景颜色接近的照片。
 - **阈值**滑杆实时重算边界；**羽化**让边缘平滑；**反向**保留背景。
 - 确认后背景变透明，图片转为带 alpha 的格式，可直接另存为 PNG/WebP。
 
-性能与可靠性：
+抠图精度用 49 张真实人像照片实测（检测到的人脸必须完整保留，且画面四角不得被吞进主体）：
 
-| 场景 | 耗时 |
-|---|---|
-| 人脸检测（OpenCV 后端，普通照片） | 50–100 ms |
-| 人脸检测（内置回退） | 0.5–1.2 s |
-| 自动抠图（1 MP 合成图） | ≈100 ms |
-| 自动抠图（12 MP 图像） | ≈250 ms |
+| 后端 | 抠出人物成功 | 人脸保留率（中位/最低） | 单张耗时 |
+|---|---|---|---|
+| **u2netp（推荐）** | **48/49（98%）** | 0.99 / 0.85 | ≈200 ms |
+| 内置颜色算法 | 15/49（31%） | 0.55 / 0.00 | ≈100 ms |
 
-- 所有检测失败都会自动退回内置实现，不会让界面卡死或抛异常。
-- 测试覆盖：`tests/test_recognition.py`（算法与暴力参考实现比对）、`tests/test_recognition_ui.py`（完整交互流程）、`tests/test_faces_dataset.py`（公开照片样本，`tests/data/faces/`）。
+合成图上的补充结论：干净背景两者都接近 IoU 0.98；**投影阴影是两者共同的弱点**（均约 0.72），输出后可用羽化改善观感。
+
+- 所有检测失败都会自动退回下一级实现，不会让界面卡死或抛异常。
+- 测试覆盖：`tests/test_recognition.py`（算法与暴力参考实现比对）、`tests/test_recognition_ui.py`（完整交互流程）、`tests/test_faces_dataset.py`、`tests/test_faces_benchmark.py`（带标注照片）、`tests/test_faces_fallback_limits.py`（回退检测器的能力边界）。
 
 ### RAW 与扩展格式
 
@@ -377,8 +389,10 @@ image-edit/
 │   │   ├── filters.py       # 降噪：均值 / 高斯 / 中值（Qt 合成，无 Python 逐像素循环）
 │   │   ├── gpu_pipeline.py  # 离屏 OpenGL 着色器实现同一批操作
 │   │   ├── pipeline.py      # GPU / CPU 调度与自动回退
-│   │   ├── faces.py         # 人脸检测：肤色 + 五官结构的内置检测器，OpenCV 插件优先
-│   │   ├── cutout.py        # 自动抠图：边缘背景建模、中心先验、区域生长与行游程形态学
+│   │   ├── faces.py         # 人脸检测注册表：SCRFD 优先，其次 OpenCV，最后内置肤色检测器
+│   │   ├── scrfd.py         # SCRFD 模型推理（onnxruntime 可选依赖）
+│   │   ├── cutout.py        # 自动抠图：优先 u2netp 模型，退回边缘背景建模 + 区域生长
+│   │   ├── matting.py       # u2netp 抠图模型的加载与推理
 │   │   └── image_ops.py     # 纯函数：变换 / 调色 / 均衡化 / 一键美化 / 马赛克 / 文字框；8 位与 16 位分支
 │   ├── ui/
 │   │   ├── main_window.py   # 菜单、工具栏、状态栏、文件读写、窗口状态
@@ -401,8 +415,8 @@ image-edit/
 │   │   ├── files.py         # 动态打开过滤器、保存格式、原子写入与体积格式化
 │   │   ├── logging.py       # 1 MB × 3 滚动日志
 │   │   └── paths.py         # 应用数据目录、PyInstaller 资源路径
-│   └── resources/           # icon.png / icon.ico
-├── tests/                   # 277 个测试：文档、命令、图像操作、位深、像素运算、降噪、管线、EXIF、文字框、格式、编码、压缩、RAW 配置、人脸与抠图、裁剪、画布、主窗口、启动
+│   └── resources/           # icon.png / icon.ico；models/ 下的 SCRFD 与 u2netp 模型
+├── tests/                   # 测试：文档、命令、图像操作、位深、像素运算、降噪、管线、EXIF、文字框、格式、编码、压缩、RAW 配置、人脸与抠图、裁剪、画布、主窗口、启动
 ├── tests/data/faces/        # 公开照片样本与参考检测框，供检测器回归测试使用
 ├── scripts/
 │   ├── launch.py            # run.bat 的引导：虚拟环境、依赖哈希、启动
@@ -548,7 +562,7 @@ register_decoder(
 
 ### 添加一种人脸检测器
 
-人脸检测器和解码器一样是注册表：`app/core/faces.py` 里的 `FaceDetectorSpec` 描述「需要哪个可选模块」和「怎么检测」，`detect_faces()` 会挑可用的最高优先级实现，任何异常都退回内置检测器。
+人脸检测器和解码器一样是注册表：`app/core/faces.py` 里的 `FaceDetectorSpec` 描述「需要哪个可选模块」和「怎么检测」，`detect_faces()` 会挑可用的最高优先级实现，任何异常都退回下一级。内置了三级：SCRFD（`app/core/scrfd.py`，随程序打包）→ OpenCV Haar → 肤色检测器。`is_available` 字段可以承载比“是否装了某个模块”更复杂的判断（例如模型文件是否存在）。
 
 ```python
 from app.core.faces import Face, FaceDetectorSpec, register_detector

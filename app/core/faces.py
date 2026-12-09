@@ -16,6 +16,7 @@ clusters duplicate boxes and clamps everything to the image bounds.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -55,7 +56,11 @@ class Face:
 
 @dataclass(frozen=True)
 class FaceDetectorSpec:
-    """A face-detection plugin: which module it needs and how to run it."""
+    """A face-detection plugin: which module it needs and how to run it.
+
+    ``is_available`` lets a backend check more than an import (SCRFD also needs
+    its bundled model file); when unset, only ``module`` is checked.
+    """
 
     key: str
     label: str
@@ -63,6 +68,7 @@ class FaceDetectorSpec:
     module: str = ""
     hint: str = ""
     priority: int = 0
+    is_available: Callable[[], bool] | None = None
 
 
 FaceDetectorCallable = object  # documented for readers; see _DETECTORS below
@@ -74,7 +80,9 @@ _DETECTORS: dict[str, FaceDetectorSpec] = {}
 DETECTION_LIMIT = 640
 MIN_FACE_FRACTION = 0.035  # of the shorter side
 MAX_FACE_FRACTION = 0.95
-# A skin blob that fails this fails the eye/bridge/mouth layout a face has.
+# A blob must show the eye/bridge/mouth layout to pass. The floor is high on
+# purpose: SCRFD is the primary detector now, and the fallback should stay
+# silent rather than guess when it is not sure.
 FACE_STRUCTURE_FLOOR = 0.62
 # Blobs whose height is this much larger than their width are a face plus a
 # neck or shoulder; keep only the head portion.
@@ -390,9 +398,6 @@ def _detect_builtin(image: QImage) -> list[Face]:
         )
         if clamped is not None:
             result.append(Face(clamped, face.score, face.detector))
-    # The fallback only reports its strongest detection: without a trained
-    # classifier the runner-up boxes are usually skin-coloured details, and a
-    # single wrong box is worse than none.
     # The fallback only reports its single strongest detection: without a
     # trained classifier the runner-up boxes are usually skin-coloured details,
     # and a single wrong box is worse than none.
@@ -476,6 +481,12 @@ def unregister_detector(key: str) -> None:
 
 
 def detector_available(spec: FaceDetectorSpec) -> bool:
+    if spec.is_available is not None:
+        try:
+            return bool(spec.is_available())
+        except Exception:  # pragma: no cover - defensive
+            logger.exception("Availability check for %s failed", spec.key)
+            return False
     return module_available(spec.module)
 
 
@@ -537,14 +548,39 @@ def union_rect(faces: list[Face], image: QImage, padding: float = 0.25) -> QRect
     )
 
 
+def _detect_scrfd(image: QImage) -> list[Face]:
+    from app.core import scrfd  # local import: onnxruntime stays optional
+
+    return scrfd.detect(image)
+
+
+def _scrfd_available() -> bool:
+    from app.core import scrfd
+
+    return scrfd.available()
+
+
 def _register_builtins() -> None:
+    # SCRFD first: a 16 MB bundled model whose accuracy on real photos is far
+    # beyond the Haar cascade. It needs the optional onnxruntime package.
+    register_detector(
+        FaceDetectorSpec(
+            "scrfd",
+            "SCRFD (ONNX)",
+            _detect_scrfd,
+            module="onnxruntime",
+            hint="pip install onnxruntime",
+            priority=200,
+            is_available=_scrfd_available,
+        )
+    )
     register_detector(
         FaceDetectorSpec(
             "opencv",
             "OpenCV Haar",
             _detect_opencv,
             module="cv2",
-            hint="pip install opencv-python-headless",
+            hint="pip install opencv-contrib-python-headless",
             priority=100,
         )
     )
