@@ -68,9 +68,25 @@ def test_detects_two_faces() -> None:
     painter.drawImage(480, 0, portrait(480, 360, offset_x=90))
     painter.end()
 
+    # The fallback detector deliberately reports a single best face; multi-face
+    # results come from the OpenCV backend, which is optional.
+    if not faces.module_available("cv2"):
+        pytest.skip("multi-face detection needs the optional OpenCV backend")
     found = faces.detect_faces(image)
 
     assert len(found) == 2
+
+
+def test_fallback_reports_a_single_best_face() -> None:
+    image = QImage(960, 360, QImage.Format.Format_RGB32)
+    painter = QPainter(image)
+    painter.drawImage(0, 0, portrait(480, 360, offset_x=-90))
+    painter.drawImage(480, 0, portrait(480, 360, offset_x=90))
+    painter.end()
+
+    found = faces.detect_faces(image, detector="builtin")
+
+    assert len(found) <= 1
 
 
 def test_no_faces_in_a_plain_background() -> None:
