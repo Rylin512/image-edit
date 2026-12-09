@@ -1,3 +1,10 @@
 -r requirements.txt
 Pillow>=11.3
 rawpy>=0.21
+# Optional model runtime. It powers the bundled SCRFD face detector and the
+# u2netp matting model used by 自动抠图; without it both fall back to the
+# dependency-free colour/built-in implementations.
+onnxruntime>=1.17
+# Fallback face detector for older machines. Must be the contrib build:
+# opencv-python-headless 5.x dropped CascadeClassifier.
+opencv-contrib-python-headless>=4.8

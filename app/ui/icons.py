@@ -238,6 +238,37 @@ def _draw(name: str, painter: QPainter, color: str) -> None:
             painter.drawRect(QRectF(left, top, size, size))
         painter.setBrush(Qt.BrushStyle.NoBrush)
 
+    elif name == "face":
+        # A friendly face: oval, two eyes and a smile.
+        painter.drawEllipse(QRectF(4.6, 3.6, 14.8, 16.8))
+        painter.setBrush(QColor(color))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(QRectF(8.4, 9.0, 2.4, 2.4))
+        painter.drawEllipse(QRectF(13.2, 9.0, 2.4, 2.4))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(_pen(color))
+        smile = QPainterPath()
+        smile.moveTo(8.8, 14.2)
+        smile.quadTo(12.0, 17.2, 15.2, 14.2)
+        painter.drawPath(smile)
+
+    elif name == "cutout":
+        # Scissors closing on a stitched outline: "cut the subject out".
+        dashed = QPen(QColor(color), 1.4)
+        dashed.setDashPattern([1.6, 1.8])
+        dashed.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(dashed)
+        painter.drawEllipse(QRectF(3.4, 5.4, 11.2, 13.2))
+        painter.setPen(_pen(color))
+        painter.setBrush(QColor(color))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(QRectF(14.6, 9.2, 2.2, 2.2))
+        painter.drawEllipse(QRectF(14.6, 13.4, 2.2, 2.2))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(_pen(color))
+        painter.drawLine(QPointF(17.0, 10.3), QPointF(21.2, 6.2))
+        painter.drawLine(QPointF(17.0, 14.5), QPointF(21.2, 18.6))
+
     else:
         raise ValueError(f"Unknown icon: {name}")
 

@@ -16,9 +16,17 @@ formats = [
 raw = [
     "rawpy>=0.21",
 ]
+faces = [
+    "opencv-contrib-python-headless>=4.8",
+]
+models = [
+    "onnxruntime>=1.17",
+]
 all = [
     "Pillow>=11.3",
     "rawpy>=0.21",
+    "opencv-contrib-python-headless>=4.8",
+    "onnxruntime>=1.17",
 ]
 dev = [
     "black==26.10.1",
@@ -43,7 +51,7 @@ include = ["app*"]
 version = {attr = "app.__version__"}
 
 [tool.setuptools.package-data]
-app = ["resources/*.png", "resources/*.ico"]
+app = ["resources/*.png", "resources/*.ico", "resources/models/*.onnx"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

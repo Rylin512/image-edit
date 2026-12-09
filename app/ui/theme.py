@@ -258,6 +258,48 @@ QPushButton#crop_cancel:hover {
     border-color: #4a556a;
 }
 
+QWidget#recognition_panel {
+    background-color: rgba(16, 20, 28, 228);
+    border: 1px solid #2f3746;
+    border-radius: 10px;
+}
+QWidget#recognition_panel QLabel {
+    color: #dfe5ef;
+}
+QLabel#recognition_title {
+    font-weight: 600;
+    color: #f2f6ff;
+}
+QLabel#recognition_hint {
+    color: #9aa6bb;
+    font-size: 12px;
+}
+QWidget#recognition_panel QPushButton {
+    background-color: #232a37;
+    border: 1px solid #39435a;
+    border-radius: 7px;
+    color: #dfe5ef;
+    padding: 5px 10px;
+}
+QWidget#recognition_panel QPushButton:hover {
+    background-color: #2d3546;
+    border-color: #4a5873;
+}
+QWidget#recognition_panel QCheckBox {
+    color: #cfd7e6;
+}
+QWidget#recognition_panel QSlider::groove:horizontal {
+    height: 4px;
+    background: #2b3241;
+    border-radius: 2px;
+}
+QWidget#recognition_panel QSlider::handle:horizontal {
+    width: 12px;
+    margin: -5px 0;
+    border-radius: 6px;
+    background: #6d97ff;
+}
+
 QMessageBox QLabel {
     color: #dfe5ef;
 }

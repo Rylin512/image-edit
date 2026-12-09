@@ -1,0 +1,8 @@
+{
+  "_comment": "Public photo sample set used by tests/test_faces_dataset.py. Boxes are reference detections in pixels. Downloaded and checked on 2026-12-09.",
+  "sources": {
+    "lena.jpg": "https://raw.githubusercontent.com/opencv/opencv/4.x/samples/data/lena.jpg",
+    "messenger.jpg": "https://raw.githubusercontent.com/opencv/opencv/4.x/samples/data/messi5.jpg"
+  },
+  "samples": {}
+}
