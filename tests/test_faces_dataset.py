@@ -17,7 +17,8 @@ REPORT = Path(__file__).parent / "data" / "faces" / "samples.json"
 def load_report() -> dict:
     if not REPORT.is_file():
         return {}
-    return json.loads(REPORT.read_text(encoding="utf-8"))
+    report = json.loads(REPORT.read_text(encoding="utf-8"))
+    return {name: value for name, value in report.get("samples", {}).items()}
 
 
 def intersects(first: faces.Face, second: faces.Face) -> bool:
@@ -94,7 +95,7 @@ def test_sample_dataset_when_present() -> None:
     if not report:
         pytest.skip("no real-photo evaluation set downloaded")
 
-    for name, expected in report["samples"].items():
+    for name, expected in report.items():
         path = SAMPLE_DIR / name
         if not path.is_file():
             continue

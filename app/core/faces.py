@@ -407,16 +407,19 @@ def _detect_builtin(image: QImage) -> list[Face]:
 # ---------------------------------------------------------------------------
 # OpenCV detector
 # ---------------------------------------------------------------------------
-def _detect_opencv(image: QImage) -> list[Face]:
+_CASCADE_CACHE: dict[str, object] = {}
+
+
+def _haar_cascade():
+    """The first usable frontal-face cascade, loaded once per process.
+
+    Loading the XML takes about two seconds; after that detection is tens of
+    milliseconds, so the classifier is cached rather than rebuilt per call.
+    """
+    if "cascade" in _CASCADE_CACHE:
+        return _CASCADE_CACHE["cascade"]
     import cv2  # noqa: PLC0415 - optional dependency, imported on demand
 
-    rgb = _to_array(image)
-    small, scale = _downscale(rgb)
-    grey = np.ascontiguousarray((small.mean(axis=2) * 255.0).round().clip(0, 255).astype(np.uint8))
-
-    # Haar cascades moved to cv2.data in OpenCV 4 and are gone from some
-    # headless builds of newer releases, so probe for the files instead of
-    # assuming the attribute exists (a missing cascade means "try next detector").
     cascade = None
     classifier = getattr(cv2, "CascadeClassifier", None)
     data_dir = getattr(getattr(cv2, "data", None), "haarcascades", "")
@@ -427,6 +430,19 @@ def _detect_opencv(image: QImage) -> list[Face]:
         if not candidate.empty():
             cascade = candidate
             break
+    _CASCADE_CACHE["cascade"] = cascade
+    return cascade
+
+
+def _detect_opencv(image: QImage) -> list[Face]:
+    rgb = _to_array(image)
+    small, scale = _downscale(rgb)
+    grey = np.ascontiguousarray((small.mean(axis=2) * 255.0).round().clip(0, 255).astype(np.uint8))
+
+    # Haar cascades moved to cv2.data in OpenCV 4 and are gone from some
+    # headless builds of newer releases, so probe for them; a missing cascade
+    # means "try the next detector" rather than an error shown to the user.
+    cascade = _haar_cascade()
     if cascade is None:
         raise RuntimeError("no Haar cascade available in this OpenCV build")
 
