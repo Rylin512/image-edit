@@ -69,10 +69,13 @@ def test_detects_two_faces() -> None:
     painter.end()
 
     # The fallback detector deliberately reports a single best face; multi-face
-    # results come from the OpenCV backend, which is optional.
+    # results come from the OpenCV backend, which is optional. Ask for it
+    # explicitly so a higher-priority detector (SCRFD) cannot change the count.
     if not faces.module_available("cv2"):
         pytest.skip("multi-face detection needs the optional OpenCV backend")
-    found = faces.detect_faces(image)
+    if faces._haar_cascade() is None:
+        pytest.skip("OpenCV Haar cascade is not available in this build")
+    found = faces.detect_faces(image, detector="opencv")
 
     assert len(found) == 2
 
