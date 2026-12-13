@@ -224,3 +224,6 @@ __marimo__/
 
 # pytest temporary trees created inside the workspace
 pytest-of-*/
+
+# Benchmark datasets (Kodak, etc.) live locally and are never committed
+benchmarks/datasets/

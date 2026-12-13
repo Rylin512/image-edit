@@ -56,6 +56,7 @@ from app.ui.compress_dialog import CompressDialog
 from app.ui.exif_dialog import ExifDialog
 from app.ui.icons import make_icon
 from app.ui.image_dialogs import AdjustDialog, ExportDialog, ResizeDialog
+from app.ui.phash_dialog import PhashDialog
 from app.ui.raw_dialog import RawDialog
 from app.ui.recognition_session import RecognitionMixin
 from app.ui.text_tool import TextToolDialog
@@ -552,6 +553,13 @@ class MainWindow(RecognitionMixin, QMainWindow):
             status_tip="查看相机信息，编辑描述、作者、版权与 GPS",
         )
         registry.create(
+            "image.phash",
+            "相似图检测(&P)…",
+            slot=self._open_phash,
+            shortcut=QKeySequence("Ctrl+Alt+P"),
+            status_tip="比较两张图片的感知哈希，或扫描文件夹查找相似图",
+        )
+        registry.create(
             "file.export_size",
             "导出为指定大小(&E)…",
             slot=self._export_sized,
@@ -681,6 +689,8 @@ class MainWindow(RecognitionMixin, QMainWindow):
         )
         registry.add_separator("image")
         registry.add("image", "image.mosaic", "image.text", "image.exif")
+        registry.add_separator("image")
+        registry.add("image", "image.phash")
 
         registry.create_menu("view", "视图(&V)", menubar)
         registry.add("view", "view.zoom_in", "view.zoom_out")
@@ -933,6 +943,10 @@ class MainWindow(RecognitionMixin, QMainWindow):
             self.statusBar().showMessage("EXIF 没有变化", 3000)
             return
         self.statusBar().showMessage("EXIF 已更新，保存图片后写入文件", 5000)
+
+    def _open_phash(self) -> None:
+        """Compare two images, or scan a folder, by perceptual hash."""
+        PhashDialog(self).exec()
 
     def _add_text(self) -> None:
         if self._document.is_empty:
