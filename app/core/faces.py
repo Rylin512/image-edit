@@ -309,7 +309,7 @@ def _iou(first: QRect, second: QRect) -> float:
     return inter_area / union if union else 0.0
 
 
-def _bounds_for(image: QImage, scale: float) -> tuple[int, int, int, int]:
+def _bounds_for(image: QImage) -> tuple[int, int, int, int]:
     """Minimum and maximum face side in source pixels."""
     short = min(image.width(), image.height())
     return (
@@ -320,7 +320,7 @@ def _bounds_for(image: QImage, scale: float) -> tuple[int, int, int, int]:
 
 def _clamp_box(x: int, y: int, w: int, h: int, image: QImage) -> QRect | None:
     rect = QRect(int(x), int(y), int(w), int(h)).intersected(image.rect())
-    min_side, max_side = _bounds_for(image, 1.0)
+    min_side, max_side = _bounds_for(image)
     if rect.width() < min_side or rect.height() < min_side:
         return None
     if rect.width() > max_side or rect.height() > max_side:
@@ -343,7 +343,7 @@ def _detect_builtin(image: QImage) -> list[Face]:
     mask = _erode(_dilate(mask))
     blocks = _connected_components(mask)
     blocks.sort(key=lambda block: block[4], reverse=True)
-    min_side, max_side = _bounds_for(image, scale)
+    min_side, max_side = _bounds_for(image)
 
     faces: list[Face] = []
     for x, y, w, h, _pixels in blocks:
@@ -497,19 +497,29 @@ def available_detectors() -> list[FaceDetectorSpec]:
 def detect_faces(image: QImage, *, detector: str | None = None) -> list[Face]:
     """Detect faces, trying the best available detector first.
 
-    Any failure of an optional backend falls through to the built-in detector,
-    so the feature can never take the application down.
+    Without ``detector`` every registered backend is tried from the highest
+    priority down, and any backend failure falls through to the next one, so the
+    feature can never take the application down. Naming a backend pins it: the
+    result is that backend's alone, which is what the benchmarks need to measure
+    one detector at a time.
     """
     if image.isNull():
         return []
+
+    if detector is not None:
+        spec = _DETECTORS.get(detector)
+        if spec is None or not detector_available(spec):
+            return []
+        try:
+            return spec.detect(image)
+        except Exception:  # pragma: no cover - driver/module specific
+            logger.exception("Face detector %s failed", spec.key)
+            return []
 
     candidates = sorted(
         _DETECTORS.values(), key=lambda spec: (detector_available(spec), spec.priority)
     )
     candidates.reverse()
-    if detector is not None:
-        chosen = _DETECTORS.get(detector)
-        candidates = [chosen] if chosen is not None else []
 
     for spec in candidates:
         if not detector_available(spec):

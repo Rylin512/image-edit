@@ -25,7 +25,7 @@ MODEL_RELATIVE = ("app", "resources", "models", "u2netp.onnx")
 INPUT_SIZE = 320
 MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
-MASK_THRESHOLD = 0.5
+# The model ends in a sigmoid, so its output is already a probability.
 
 _SESSIONS: dict[str, object] = {}
 
@@ -64,42 +64,43 @@ def _working_rgb(image: QImage) -> np.ndarray:
     return np.clip(cutout._rgba_float(image)[0], 0.0, 1.0)
 
 
-def salient_mask(image: QImage) -> np.ndarray | None:
-    """Boolean subject mask at image resolution, or None when unavailable."""
-    if image.isNull():
-        return None
-    session = _session()
-    rgb = _working_rgb(image)
-    height, width = rgb.shape[:2]
-
-    ys = np.clip((np.arange(INPUT_SIZE) * height / INPUT_SIZE).astype(int), 0, height - 1)
-    xs = np.clip((np.arange(INPUT_SIZE) * width / INPUT_SIZE).astype(int), 0, width - 1)
-    small = rgb[np.ix_(ys, xs)]
-    blob = ((small - MEAN) / STD).transpose(2, 0, 1)[None].astype(np.float32)
-
-    input_name = session.get_inputs()[0].name
-    output = session.run(None, {input_name: blob})[0][0, 0]
-    output = (output - output.min()) / (np.ptp(output) + 1e-6)
-
-    ys = np.clip((np.arange(height) * output.shape[0] / height).astype(int), 0, output.shape[0] - 1)
-    xs = np.clip((np.arange(width) * output.shape[1] / width).astype(int), 0, output.shape[1] - 1)
-    return output[np.ix_(ys, xs)] >= MASK_THRESHOLD
-
-
-def salient_mask_soft(image: QImage) -> np.ndarray | None:
-    """Float mask in 0..1 for feathering along the subject edge."""
-    if image.isNull():
-        return None
-    session = _session()
+def _blob(image: QImage) -> np.ndarray:
+    """The 320x320 normalised input tensor the model expects."""
     rgb = _working_rgb(image)
     height, width = rgb.shape[:2]
     ys = np.clip((np.arange(INPUT_SIZE) * height / INPUT_SIZE).astype(int), 0, height - 1)
     xs = np.clip((np.arange(INPUT_SIZE) * width / INPUT_SIZE).astype(int), 0, width - 1)
     small = rgb[np.ix_(ys, xs)]
-    blob = ((small - MEAN) / STD).transpose(2, 0, 1)[None].astype(np.float32)
+    return ((small - MEAN) / STD).transpose(2, 0, 1)[None].astype(np.float32)
+
+
+def _alpha(image: QImage) -> np.ndarray:
+    """The model's saliency map, clipped to 0..1 and resized to the image.
+
+    u2netp already ends in a sigmoid, so its values are probabilities. They are
+    used as-is rather than min-max normalised: rescaling to the observed range
+    stretches the map into a near-binary step, which makes the threshold slider
+    almost inert. Keeping the calibrated probabilities leaves a usable band for
+    the slider to move through.
+    """
+    session = _session()
+    rgb = _working_rgb(image)
+    height, width = rgb.shape[:2]
+    blob = _blob(image)
     input_name = session.get_inputs()[0].name
-    output = session.run(None, {input_name: blob})[0][0, 0]
-    output = (output - output.min()) / (np.ptp(output) + 1e-6)
+    output = np.clip(session.run(None, {input_name: blob})[0][0, 0], 0.0, 1.0)
     ys = np.clip((np.arange(height) * output.shape[0] / height).astype(int), 0, output.shape[0] - 1)
     xs = np.clip((np.arange(width) * output.shape[1] / width).astype(int), 0, output.shape[1] - 1)
     return output[np.ix_(ys, xs)]
+
+
+def salient_mask_soft(image: QImage) -> np.ndarray | None:
+    """Float mask in 0..1 so neighbouring code can threshold it itself.
+
+    Returning the continuous map rather than a fixed-threshold mask lets the
+    cut-out honour the UI's threshold slider: the model produces the saliency
+    once, and the caller picks the edge.
+    """
+    if image.isNull():
+        return None
+    return _alpha(image)

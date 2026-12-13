@@ -99,6 +99,23 @@ def test_no_faces_in_a_plain_background() -> None:
     assert faces.detect_faces(image) == []
 
 
+def test_naming_a_detector_pins_it() -> None:
+    """Asking for one backend must not quietly return another one's faces.
+
+    The auto path used to end in an unconditional built-in fallback, so a
+    pinned detector that found nothing still produced a built-in guess, which is
+    exactly what broke per-detector benchmarking.
+    """
+    image = portrait()
+    for spec in faces.available_detectors():
+        found = faces.detect_faces(image, detector=spec.key)
+        assert all(face.detector == spec.key for face in found), spec.key
+
+
+def test_unknown_detector_returns_nothing() -> None:
+    assert faces.detect_faces(portrait(), detector="does-not-exist") == []
+
+
 def test_face_boxes_stay_inside_the_image() -> None:
     found = faces.detect_faces(portrait())
 
@@ -137,8 +154,117 @@ def test_threshold_moves_the_edge_on_a_gradient() -> None:
     loose = cutout.segment_subject(image, cutout.SegmentOptions(threshold=0.2))
     tight = cutout.segment_subject(image, cutout.SegmentOptions(threshold=0.6))
 
-    assert loose.coverage >= tight.coverage
+    # A weaker assertion passed even when the threshold was ignored entirely, so
+    # this one requires the two masks to actually differ.
+    assert loose.coverage > tight.coverage
     assert loose.coverage_rect.contains(tight.coverage_rect)
+    assert not np.array_equal(loose.data, tight.data)
+
+
+def test_a_flat_image_yields_an_empty_mask_instead_of_crashing() -> None:
+    """A photo of a blank wall has no subject; it must not raise.
+
+    The colour path took ``evidence[mask].min()`` over an all-False selection,
+    which NumPy rejects with "zero-size array to reduction operation minimum".
+    """
+    for width, height, colour in (
+        (1, 1, (10, 10, 10)),
+        (2, 2, (200, 200, 200)),
+        (200, 200, (37, 37, 37)),
+        (1, 2000, (90, 90, 90)),
+    ):
+        image = QImage(width, height, QImage.Format.Format_RGB32)
+        image.fill(QColor(*colour))
+        mask = cutout.segment_subject(image, cutout.SegmentOptions(threshold=0.1))
+
+        assert mask.empty or mask.coverage < 0.5
+        assert mask.data.shape == (height, width)
+
+
+def test_a_huge_feather_radius_does_not_allocate_a_huge_buffer() -> None:
+    """A radius of 1e9 asked NumPy for 149 GiB before producing the same blur
+    that a full-image radius already gives."""
+    alpha = np.random.default_rng(7).random((20, 30), dtype=np.float32)
+
+    huge = cutout._feather(alpha, 10**9)
+    full = cutout._feather(alpha, 30)
+
+    assert huge.shape == alpha.shape
+    assert np.allclose(huge, full, atol=1e-5)
+
+
+def test_a_nan_threshold_falls_back_instead_of_selecting_nothing() -> None:
+    """NaN compares false against every pixel, so it produced an empty mask
+    that read as "no subject found" rather than a bad argument."""
+    ramp = np.tile(np.linspace(0.0, 1.0, 200, dtype=np.float32), (100, 1))
+
+    default = cutout.segment_from_alpha(ramp, cutout.SegmentOptions())
+    nan = cutout.segment_from_alpha(ramp, cutout.SegmentOptions(threshold=float("nan")))
+
+    assert nan.coverage == pytest.approx(default.coverage)
+    assert np.array_equal(nan.data, default.data)
+
+
+def test_the_saliency_threshold_is_honoured() -> None:
+    """The model path must read the slider, not a hard-coded constant.
+
+    It used to compare against ``matting.MASK_THRESHOLD`` directly, so every
+    threshold produced the same mask while the README promised a live edge.
+    A synthetic saliency map keeps the test independent of the model file.
+    """
+    ramp = np.tile(np.linspace(0.0, 1.0, 200, dtype=np.float32), (120, 1))
+
+    loose = cutout.segment_from_alpha(ramp, cutout.SegmentOptions(threshold=0.2))
+    tight = cutout.segment_from_alpha(ramp, cutout.SegmentOptions(threshold=0.8))
+
+    assert loose.coverage > tight.coverage
+    assert loose.coverage_rect.width() > tight.coverage_rect.width()
+
+
+def test_feather_matches_a_full_2d_box_blur() -> None:
+    """Security net for the separable rewrite: it must not change the result."""
+    rng = np.random.default_rng(7)
+    ramp = rng.random((24, 31)).astype(np.float32)
+    for radius in (1, 2, 4):
+        span = 2 * radius + 1
+        expected = ramp
+        for _ in range(2):
+            padded = np.pad(expected, radius, mode="edge")
+            height, width = expected.shape
+            total = np.zeros_like(expected, dtype=np.float32)
+            for dy in range(span):
+                for dx in range(span):
+                    total += padded[dy : dy + height, dx : dx + width]
+            expected = total / (span * span)
+        expected = np.clip(expected, 0.0, 1.0)
+        assert cutout._feather(ramp, radius) == pytest.approx(expected, abs=1e-5)
+
+
+def test_feather_leaves_a_zero_radius_untouched() -> None:
+    mask = np.linspace(0.0, 1.0, 100, dtype=np.float32).reshape(10, 10)
+    assert np.array_equal(cutout._feather(mask, 0), mask)
+
+
+def test_segment_from_alpha_matches_segment_subject() -> None:
+    """Retuning the threshold must reproduce the one-shot result exactly."""
+    image = circle_image(gradient=True)
+    alpha = cutout.salient_map(image)
+    if alpha is None:
+        pytest.skip("no saliency model installed")
+
+    oneshot = cutout.segment_subject(image, cutout.SegmentOptions(threshold=0.42))
+    reused = cutout.segment_from_alpha(alpha, cutout.SegmentOptions(threshold=0.42))
+
+    assert np.array_equal(oneshot.data, reused.data)
+    assert oneshot.coverage == pytest.approx(reused.coverage)
+
+
+def test_apply_mask_rejects_a_mask_of_the_wrong_size() -> None:
+    image = circle_image(240, 180)
+    mask = cutout.Mask(np.full((90, 120), 255, dtype=np.uint8), 1.0, QRect(0, 0, 120, 90))
+
+    with pytest.raises(ValueError, match="不一致"):
+        cutout.apply_mask(image, mask)
 
 
 def test_invert_swaps_the_regions() -> None:

@@ -331,6 +331,10 @@ def _fill_enclosed(seed: np.ndarray, allowed: np.ndarray, limit: float = 0.04) -
     would merge the gap between a subject's legs; filling small ones closes the
     specks caused by texture or highlights. ``limit`` is the largest hole, as a
     fraction of the image area, that gets filled.
+
+    Holes are found by flood-filling the background once and then labelling the
+    enclosed regions with vectorised passes; a per-pixel Python walk over a
+    12 MP mask takes seconds, this takes milliseconds.
     """
     if not seed.any():
         return seed
@@ -338,34 +342,70 @@ def _fill_enclosed(seed: np.ndarray, allowed: np.ndarray, limit: float = 0.04) -
     if not enclosed.any():
         return seed
     largest = int(seed.size * limit)
-    filled = seed.copy()
-    for blob in _blobs(enclosed):
-        if len(blob) <= largest:
-            for y, x in blob:
-                filled[y, x] = True
-    return filled
+    labels, count = _label(enclosed)
+    if count == 0:
+        return seed
+    areas = np.bincount(labels.ravel(), minlength=count + 1)
+    # Label 0 is the exterior and is never filled.
+    fillable = areas <= largest
+    fillable[0] = False
+    return seed | fillable[labels]
 
 
-def _blobs(mask: np.ndarray) -> list[list[tuple[int, int]]]:
-    """Connected blobs as pixel lists, used only for small-hole decisions."""
+def _label(mask: np.ndarray) -> tuple[np.ndarray, int]:
+    """4-connected component labels for a boolean mask.
+
+    Returns ``(labels, count)`` where labels run 1..count and 0 marks background.
+    Built on the same row-run union-find as :func:`largest_component`, so the
+    work scales with the number of runs rather than with the pixel count.
+    """
     height, width = mask.shape
-    seen = np.zeros_like(mask, dtype=bool)
-    blobs: list[list[tuple[int, int]]] = []
-    for start_y, start_x in zip(*np.nonzero(mask)):
-        if seen[start_y, start_x]:
-            continue
-        stack = [(int(start_y), int(start_x))]
-        seen[start_y, start_x] = True
-        pixels: list[tuple[int, int]] = []
-        while stack:
-            y, x = stack.pop()
-            pixels.append((y, x))
-            for ny, nx in ((y - 1, x), (y + 1, x), (y, x - 1), (y, x + 1)):
-                if 0 <= ny < height and 0 <= nx < width and mask[ny, nx] and not seen[ny, nx]:
-                    seen[ny, nx] = True
-                    stack.append((ny, nx))
-        blobs.append(pixels)
-    return blobs
+    if height == 0 or width == 0 or not mask.any():
+        return np.zeros(mask.shape, dtype=np.int32), 0
+
+    rows = label_runs_per_row(mask)
+    parent: dict[int, int] = {}
+    counter = 0
+    row_ids: list[list[int]] = []
+
+    def find(index: int) -> int:
+        root = index
+        while parent[root] != root:
+            root = parent[root]
+        while parent[index] != root:
+            parent[index], index = root, parent[index]
+        return root
+
+    previous: list[tuple[int, int, int]] = []
+    for row_runs in rows:
+        current: list[tuple[int, int, int]] = []
+        for _, start, end in row_runs:
+            counter += 1
+            parent[counter] = counter
+            current.append((start, end, counter))
+        pointer = 0
+        for start, end, run_id in current:
+            while pointer < len(previous) and previous[pointer][1] <= start:
+                pointer += 1
+            scan = pointer
+            while scan < len(previous) and previous[scan][0] < end:
+                root_a, root_b = find(run_id), find(previous[scan][2])
+                if root_a != root_b:
+                    parent[max(root_a, root_b)] = min(root_a, root_b)
+                scan += 1
+        row_ids.append([run for _, _, run in current])
+        previous = current
+
+    roots = sorted({find(run) for ids in row_ids for run in ids})
+    if not roots:
+        return np.zeros(mask.shape, dtype=np.int32), 0
+    compact = {root: index + 1 for index, root in enumerate(roots)}
+
+    labels = np.zeros(mask.shape, dtype=np.int32)
+    for row_runs, ids in zip(rows, row_ids):
+        for (row, start, end), run_id in zip(row_runs, ids):
+            labels[row, start:end] = compact[find(run_id)]
+    return labels, len(roots)
 
 
 def _grow_from_evidence(evidence: np.ndarray, seed: np.ndarray) -> np.ndarray:
@@ -412,6 +452,77 @@ def _majority_denoise(mask: np.ndarray, passes: int = 1) -> np.ndarray:
 # ---------------------------------------------------------------------------
 # public API
 # ---------------------------------------------------------------------------
+def _bounds(mask: np.ndarray) -> QRect:
+    """Tight bounding box of the non-zero pixels, without building a coordinate list.
+
+    ``np.argwhere`` on a full-resolution mask materialises one Python object per
+    foreground pixel (hundreds of thousands on a 12 MP cut), which dominates the
+    run time. Reducing along each axis finds the same box in two passes over
+    boolean arrays.
+    """
+    rows = np.flatnonzero(mask.any(axis=1))
+    if rows.size == 0:
+        return QRect()
+    columns = np.flatnonzero(mask.any(axis=0))
+    top, bottom = int(rows[0]), int(rows[-1])
+    left, right = int(columns[0]), int(columns[-1])
+    return QRect(left, top, right - left + 1, bottom - top + 1)
+
+
+def _mask_from_alpha(alpha: np.ndarray, options: SegmentOptions) -> Mask:
+    """Turn a cached saliency map into a mask for the current options.
+
+    Separated from the model call so the UI can retune the threshold without
+    running inference again: on a 12 MP photo one pass costs about a second,
+    which makes the slider unusable if every step re-runs the model.
+    """
+    # Clamp rather than trust the caller: a NaN threshold compares false against
+    # everything and silently returns an empty mask, which looks like "no
+    # subject found" instead of a bad argument.
+    threshold = float(options.threshold)
+    if not np.isfinite(threshold):
+        threshold = DEFAULT_THRESHOLD
+    threshold = min(1.0, max(0.0, threshold))
+    binary = alpha >= threshold
+    smooth = max(0, int(options.smooth))
+    if smooth > 0:
+        # Same denoise knob as the colour path, so switching backends does not
+        # silently drop an option the UI offers.
+        binary = _majority_denoise(binary, passes=min(2, smooth))
+    if options.invert:
+        binary = ~binary
+    return Mask(
+        binary.astype(np.uint8) * 255,
+        float(binary.mean()),
+        _bounds(binary),
+        threshold=threshold,
+    )
+
+
+def segment_from_alpha(alpha: np.ndarray, options: SegmentOptions | None = None) -> Mask:
+    """Public helper for callers that already hold a saliency map."""
+    return _mask_from_alpha(alpha, options or SegmentOptions())
+
+
+def salient_map(image: QImage) -> np.ndarray | None:
+    """The model saliency map for ``image``, or None when the model is absent.
+
+    Callers that need to retune the threshold repeatedly should keep this array
+    and call :func:`segment_from_alpha`, so inference runs once per image.
+    """
+    if image.isNull():
+        return None
+    from app.core import matting  # local import keeps onnxruntime optional
+
+    if not matting.available():
+        return None
+    try:
+        return matting.salient_mask_soft(image)
+    except Exception:  # pragma: no cover - model/runtime specific
+        logger.exception("u2netp segmentation failed; using the colour model")
+        return None
+
+
 def segment_subject(image: QImage, options: SegmentOptions | None = None) -> Mask:
     """Segment the main subject; returns a mask at full image resolution.
 
@@ -419,6 +530,10 @@ def segment_subject(image: QImage, options: SegmentOptions | None = None) -> Mas
     photographs it finds the subject far more reliably than the colour model
     (measured on portrait photos: 98% plausible results versus 31%). The colour
     path remains the dependency-free fallback.
+
+    ``options.threshold`` is honoured on both paths; the model yields a saliency
+    map and the threshold decides which part of it counts as subject, so the
+    slider keeps working whichever backend is active.
     """
     if image.isNull():
         raise ValueError("抠图需要一张有效图片")
@@ -433,23 +548,21 @@ def segment_subject(image: QImage, options: SegmentOptions | None = None) -> Mas
             logger.exception("u2netp segmentation failed; using the colour model")
             alpha = None
         if alpha is not None:
-            binary = alpha >= matting.MASK_THRESHOLD
-            if options.invert:
-                binary = ~binary
-            data = (binary.astype(np.uint8)) * 255
-            coverage = float(binary.mean())
-            covered = np.argwhere(binary)
-            if covered.size:
-                top, left = covered.min(axis=0)
-                bottom, right = covered.max(axis=0)
-                rect = QRect(int(left), int(top), int(right - left + 1), int(bottom - top + 1))
-            else:
-                rect = QRect()
-            return Mask(data, coverage, rect, threshold=options.threshold)
+            return _mask_from_alpha(alpha, options)
 
     full_rgb, _alpha = _rgba_float(image)
     rgb, scale = _sample(full_rgb)
     height, width = rgb.shape[:2]
+
+    # A 1-pixel image (or one whose border sampling degenerates) has no
+    # background to model; returning an empty mask beats dividing by zero.
+    if height < 2 or width < 2 or min(height, width) < 3:
+        return Mask(
+            np.zeros((image.height(), image.width()), dtype=np.uint8),
+            0.0,
+            QRect(),
+            threshold=options.threshold,
+        )
 
     ring = max(2, min(height, width) // 24)
     border = _border_colors(rgb, ring)
@@ -504,6 +617,15 @@ def segment_subject(image: QImage, options: SegmentOptions | None = None) -> Mas
         mask = _majority_denoise(mask, passes=min(2, options.smooth))
 
     mask = largest_component(mask)
+    if not mask.any():
+        # Nothing cleared the threshold: an empty selection is a valid result
+        # and the caller reports "没有找到明显主体".
+        return Mask(
+            np.zeros((image.height(), image.width()), dtype=np.uint8),
+            0.0,
+            QRect(),
+            threshold=options.threshold,
+        )
     mask = _fill_enclosed(mask, allowed=evidence >= max(0.12, float(evidence[mask].min()) - 0.22))
     mask = fill_holes(mask)
 
@@ -511,20 +633,24 @@ def segment_subject(image: QImage, options: SegmentOptions | None = None) -> Mas
         mask = ~mask
 
     full_mask = _upscale(mask.astype(np.uint8) * 255, image.width(), image.height())
-    coverage = float((full_mask > 0).mean())
-    covered = np.argwhere(full_mask > 0)
-    if covered.size:
-        top, left = covered.min(axis=0)
-        bottom, right = covered.max(axis=0)
-        rect = QRect(int(left), int(top), int(right - left + 1), int(bottom - top + 1))
-    else:
-        rect = QRect()
-    return Mask(full_mask, coverage, rect, threshold=options.threshold)
+    return Mask(
+        full_mask,
+        float((full_mask > 0).mean()),
+        _bounds(full_mask > 0),
+        threshold=options.threshold,
+    )
 
 
 def apply_mask(image: QImage, mask: Mask, *, feather: int = 0) -> QImage:
     """Cut the subject out: alpha 0 outside the mask, original alpha inside."""
     full_rgb, original_alpha = _rgba_float(image)
+    # A mask of the wrong size would broadcast or crash deep inside NumPy with a
+    # message about shapes; name the real problem instead.
+    if mask.data.shape[:2] != original_alpha.shape[:2]:
+        raise ValueError(
+            f"掩膜尺寸 {mask.data.shape[1]}x{mask.data.shape[0]} "
+            f"与图片 {original_alpha.shape[1]}x{original_alpha.shape[0]} 不一致"
+        )
     alpha8 = mask.data.astype(np.float32) / 255.0
     if feather > 0:
         alpha8 = _feather(alpha8, feather)
@@ -541,15 +667,34 @@ def apply_mask(image: QImage, mask: Mask, *, feather: int = 0) -> QImage:
 
 
 def _feather(alpha: np.ndarray, radius: int) -> np.ndarray:
-    """Separable box blur, run twice for a smoother profile."""
-    result = alpha
+    """Box blur, applied separably, run twice for a smoother profile.
+
+    The separable form costs two passes of ``2r+1`` shifts instead of
+    ``(2r+1)^2``; on a 12 MP mask at the maximum radius that is roughly half a
+    second rather than over two seconds, which is the difference between a
+    brief pause and a frozen window when the cut is applied. A prefix-sum form
+    is radius-independent but allocates float64 buffers the size of the image,
+    which measured slower here than the shifts.
+    """
+    if radius <= 0:
+        return alpha
+    result = alpha.astype(np.float32, copy=False)
+    # A radius near the image size is already a full blur; anything much larger
+    # only allocates a gigantic padded buffer (a radius of 1e9 asks for 149 GiB)
+    # before producing the same result.
+    limit = max(result.shape[:2]) if result.size else 0
+    radius = min(radius, max(1, limit))
+    span = 2 * radius + 1
     for _ in range(2):
-        padded = np.pad(result, radius, mode="edge")
         height, width = result.shape
-        total = np.zeros_like(result, dtype=np.float32)
-        span = 2 * radius + 1
+        padded = np.pad(result, ((0, 0), (radius, radius)), mode="edge")
+        total = np.zeros_like(result)
+        for dx in range(span):
+            total += padded[:, dx : dx + width]
+        result = total / span
+        padded = np.pad(result, ((radius, radius), (0, 0)), mode="edge")
+        total = np.zeros_like(result)
         for dy in range(span):
-            for dx in range(span):
-                total += padded[dy : dy + height, dx : dx + width]
-        result = total / (span * span)
+            total += padded[dy : dy + height, :]
+        result = total / span
     return np.clip(result, 0.0, 1.0)

@@ -101,6 +101,10 @@ class RecognitionOverlay(QWidget):
         self, faces: list[Face], *, accept_label: str | None = None, hint: str = ""
     ) -> None:
         self._begin(accept_label or "裁切所选人脸", hint)
+        # Flipping the other way: a mask tinted for a previous cut-out would
+        # otherwise stay painted underneath the new face boxes.
+        self._mask_image = None
+        self._coverage = 0.0
         self._faces = list(faces)
         self._selected = set(range(len(self._faces)))
         self._sync_button()
@@ -126,6 +130,11 @@ class RecognitionOverlay(QWidget):
         hint: str = "",
     ) -> None:
         self._begin(accept_label, hint)
+        # Subject mode draws a mask, not face boxes. Leaving the previous
+        # session's faces in place painted stale rectangles over the photo and
+        # left them selectable, so a mode switch looked like a merge of the two.
+        self._faces = []
+        self._selected = set()
         self.set_mask(mask, coverage)
         self._sync_button()
 
@@ -159,7 +168,12 @@ class RecognitionOverlay(QWidget):
     def accept_recognised(self) -> None:
         if not self._active:
             return
-        if not self._faces and self._manual is None:
+        # Subject mode confirms a mask, face mode needs a selected face or a
+        # box. Checking only the face list made Enter do nothing at all in
+        # subject mode, so the hint promised "Enter 应用" while the key was
+        # swallowed; a face list with nothing selected had the same effect in
+        # reverse, ending the session without cropping anything.
+        if not self._mask_image and not self.selected_faces and self._manual is None:
             return
         self.end()
         self.accepted.emit()
@@ -194,8 +208,10 @@ class RecognitionOverlay(QWidget):
 
     def _sync_button(self) -> None:
         # Subject mode confirms the mask (the button stays enabled even before
-        # the user draws a box), face mode needs at least one face or a box.
-        ready = self._mask_image is not None or bool(self._faces) or self._manual is not None
+        # the user draws a box), face mode needs a selected face or a box.
+        ready = (
+            self._mask_image is not None or bool(self.selected_faces) or self._manual is not None
+        )
         self._apply_button.setEnabled(ready and self._active)
         self._position_buttons()
 

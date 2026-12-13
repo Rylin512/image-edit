@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtGui import QColor, QImage, QPainter
 
 from app.core.codecs import (
     available_encoders,
@@ -25,6 +25,37 @@ def test_builtin_encoders_are_available() -> None:
     keys = {encoder.key for encoder in available_encoders()}
 
     assert {"jpeg", "webp", "png", "tiff", "bmp"} <= keys
+
+
+def test_formats_without_alpha_composite_onto_white() -> None:
+    """A cut-out stores the old background under its transparent pixels, so an
+    encoder that drops the alpha channel showed it as a coloured fringe."""
+    image = QImage(40, 40, QImage.Format.Format_ARGB32)
+    image.fill(QColor(20, 80, 190, 0))
+    painter = QPainter(image)
+    painter.fillRect(12, 12, 16, 16, QColor(210, 40, 40))
+    painter.end()
+
+    for key in ("jpeg", "bmp"):
+        spec = encoder_for(key)
+        assert spec is not None and not spec.keeps_alpha
+        mode = "lossy" if spec.mode("lossy") else "lossless"
+        decoded = QImage.fromData(encode_image(image, spec, mode))
+        # JPEG is lossy, so allow a rounding step away from pure white.
+        red, green, blue = decoded.pixelColor(2, 2).getRgb()[:3]
+        assert min(red, green, blue) >= 250
+
+
+def test_png_keeps_the_transparency_of_a_cutout() -> None:
+    image = QImage(40, 40, QImage.Format.Format_ARGB32)
+    image.fill(QColor(20, 80, 190, 0))
+    spec = encoder_for("png")
+    assert spec is not None and spec.keeps_alpha
+
+    decoded = QImage.fromData(encode_image(image, spec, "lossless"))
+
+    assert decoded.hasAlphaChannel()
+    assert decoded.pixelColor(2, 2).alpha() == 0
 
 
 def test_jpeg_round_trips_and_quality_changes_the_size() -> None:

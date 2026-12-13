@@ -158,6 +158,13 @@ class ImageDocument(QObject):
             return True
 
         save_image = depth.to_8bit(self._image) if depth.is_deep(self._image) else self._image
+        if image_format not in {"png", "tiff", "webp"} and save_image.hasAlphaChannel():
+            # JPEG and BMP have no alpha channel. Without compositing, the
+            # colour still stored under the transparent pixels of a cut-out
+            # reappears as a coloured fringe around the subject.
+            from app.core.codecs import _flatten_alpha
+
+            save_image = _flatten_alpha(save_image)
         if quality is None:
             quality = JPEG_QUALITY if image_format in {"jpg", "jpeg"} else -1
         output = QSaveFile(str(target))

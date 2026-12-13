@@ -7,6 +7,8 @@ the next time it is saved.
 
 from __future__ import annotations
 
+import math
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog,
@@ -185,6 +187,12 @@ class ExifDialog(QDialog):
             except ValueError:
                 QMessageBox.warning(self, "GPS 数值", f"{label}需要是数字，留空则不写入。")
                 return
+            # float() happily parses "nan" and "inf"; NaN also slips past the
+            # range check below because every comparison with it is false, so
+            # it would be written into the file as a coordinate.
+            if not math.isfinite(value):
+                QMessageBox.warning(self, "GPS 数值", f"{label}需要是有限数字，留空则不写入。")
+                return
             if abs(value) > limit:
                 QMessageBox.warning(self, "GPS 数值", f"{label}必须在 ±{limit:g} 以内。")
                 return
@@ -192,9 +200,12 @@ class ExifDialog(QDialog):
         altitude = self._altitude.text().strip()
         if altitude:
             try:
-                float(altitude)
+                height = float(altitude)
             except ValueError:
                 QMessageBox.warning(self, "GPS 数值", "海拔需要是数字，留空则不写入。")
+                return
+            if not math.isfinite(height):
+                QMessageBox.warning(self, "GPS 数值", "海拔需要是有限数字，留空则不写入。")
                 return
         self.accept()
 
@@ -211,6 +222,10 @@ def _optional_float(text: str, minimum: float, maximum: float) -> float | None:
     if not text:
         return None
     try:
-        return max(minimum, min(maximum, float(text)))
+        value = float(text)
     except ValueError:
         return None
+    # A non-finite value would otherwise survive the clamp and reach the file.
+    if not math.isfinite(value):
+        return None
+    return max(minimum, min(maximum, value))
