@@ -181,6 +181,22 @@ def test_a_flat_image_yields_an_empty_mask_instead_of_crashing() -> None:
         assert mask.data.shape == (height, width)
 
 
+def test_a_flat_image_has_no_subject_on_the_colour_path(monkeypatch) -> None:
+    """The colour path normalises its score by the background spread, so a
+    uniform frame used to score the whole picture as the subject. Force the
+    colour path so the check runs even where the optional model is installed."""
+    from app.core import matting
+
+    monkeypatch.setattr(matting, "available", lambda: False)
+    image = QImage(200, 200, QImage.Format.Format_RGB32)
+    image.fill(QColor(37, 37, 37))
+
+    mask = cutout.segment_subject(image, cutout.SegmentOptions(threshold=0.1))
+
+    assert mask.empty or mask.coverage < 0.5
+    assert mask.data.shape == (200, 200)
+
+
 def test_a_huge_feather_radius_does_not_allocate_a_huge_buffer() -> None:
     """A radius of 1e9 asked NumPy for 149 GiB before producing the same blur
     that a full-image radius already gives."""

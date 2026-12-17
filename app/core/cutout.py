@@ -41,6 +41,11 @@ GRADIENT_DISTANCE = 0.12
 # still join the subject. Tight, so soft shadows stay outside the cut.
 GROWTH_MARGIN = 0.10
 DEFAULT_THRESHOLD = 0.5
+# An image whose pixels all sit within this distance of the border colours has
+# no subject to separate. The score below normalises by the background spread,
+# so without the guard sensor noise in a blank wall scored as a full-frame
+# subject instead of "nothing found".
+MIN_SUBJECT_CONTRAST = 0.02
 
 
 @dataclass(frozen=True)
@@ -579,6 +584,15 @@ def segment_subject(image: QImage, options: SegmentOptions | None = None) -> Mas
     background = centers[keep]
 
     to_background = _colour_distance(rgb, background)
+    if float(to_background.max()) < MIN_SUBJECT_CONTRAST:
+        # A uniform picture has nothing to separate. Letting it through made
+        # the whole frame the subject.
+        return Mask(
+            np.zeros((image.height(), image.width()), dtype=np.uint8),
+            0.0,
+            QRect(),
+            threshold=options.threshold,
+        )
     seed_mask = to_background >= np.percentile(to_background, 85)
     if seed_mask.sum() < 16:
         seed_mask = to_background >= np.percentile(to_background, 95)

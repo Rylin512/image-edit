@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QPainter
+from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QRadialGradient
 
 from app.ui.main_window import MainWindow
 
@@ -22,6 +22,33 @@ def portrait_image(width: int = 480, height: int = 360) -> QImage:
     painter.drawEllipse(QPointF(width / 2 + r * 0.38, height / 2 - r * 0.25), r * 0.12, r * 0.08)
     painter.setBrush(QColor(170, 90, 90))
     painter.drawEllipse(QPointF(width / 2, height / 2 + r * 0.45), r * 0.22, r * 0.1)
+    painter.end()
+    return image
+
+
+def gradient_portrait(width: int = 480, height: int = 360) -> QImage:
+    """A portrait with soft edges so the threshold slider has a band to move.
+
+    ``portrait_image`` uses flat colours: the colour model (the backend CI
+    uses, because onnxruntime is optional) then scores every pixel either
+    clearly in or clearly out, so every threshold keeps the same pixels and
+    the slider test failed only where the model was absent.
+    """
+    image = QImage(width, height, QImage.Format.Format_RGB32)
+    painter = QPainter(image)
+    background = QLinearGradient(0, 0, width, height)
+    background.setColorAt(0.0, QColor(60, 80, 110))
+    background.setColorAt(1.0, QColor(120, 140, 170))
+    painter.fillRect(0, 0, width, height, background)
+
+    radius = min(width, height) * 0.3
+    subject = QRadialGradient(QPointF(width / 2, height / 2), radius * 1.4)
+    subject.setColorAt(0.0, QColor(245, 210, 180))
+    subject.setColorAt(0.8, QColor(210, 160, 130))
+    subject.setColorAt(1.0, QColor(120, 90, 80))
+    painter.setBrush(subject)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.drawEllipse(QPointF(width / 2, height / 2), radius, radius * 1.2)
     painter.end()
     return image
 
@@ -90,8 +117,10 @@ def test_auto_cutout_makes_the_background_transparent(
     assert window.undo_stack.undoText() == "抠出主体"
 
 
-def test_threshold_slider_reruns_the_segmentation(window: MainWindow, portrait_path: Path) -> None:
-    assert window.load_path(portrait_path)
+def test_threshold_slider_reruns_the_segmentation(window: MainWindow, tmp_path: Path) -> None:
+    path = tmp_path / "gradient.png"
+    assert gradient_portrait().save(str(path))
+    assert window.load_path(path)
     window.actions.action("image.cutout_auto").trigger()
     first = window._cutout_mask.copy()
     first_coverage = float((first > 0).mean())
