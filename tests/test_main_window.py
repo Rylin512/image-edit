@@ -729,6 +729,10 @@ def test_save_on_a_read_only_source_falls_back_to_save_as(
             decoder="fake-raw",
         )
 
+    # A real rawpy install opens the modal RAW-options dialog here; stub it so
+    # the test exercises the fake decoder without blocking on user input.
+    monkeypatch.setattr(window, "_choose_raw_options", lambda target: (None, True))
+
     register_decoder(Decoder("fake-raw", "假 RAW", frozenset({".cr2"}), decode, priority=100))
     try:
         source = tmp_path / "photo.cr2"
