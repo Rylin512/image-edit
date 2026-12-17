@@ -35,7 +35,12 @@ ANCHORS_PER_CELL = 2
 FEATURE_MAP_COUNT = len(FEATURE_STRIDES)
 INPUT_MEAN = 127.5
 INPUT_STD = 128.0
-DEFAULT_THRESHOLD = 0.6
+# Masks, balaclavas and hands cover most of a face and push the score down far
+# more than pose or lighting: on a five-character game screenshot the scores
+# were 0.70, 0.64, 0.49, 0.46 and 0.30, so the old 0.6 cut silently dropped
+# three of them. 0.25 keeps all five while the 25-face labelled set stays at
+# precision 1.00 / recall 1.00 and the dog photo still yields no faces.
+DEFAULT_THRESHOLD = 0.25
 NMS_THRESHOLD = 0.4
 # InsightFace treats faces smaller than 10% of the model input as noise.
 MIN_FACE_FRACTION = 0.02
