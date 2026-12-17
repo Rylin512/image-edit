@@ -51,6 +51,21 @@ def test_positive_exposure_brightens_without_clipping_the_midtones() -> None:
     assert int(brighter[0, 0, 0]) < 65535
 
 
+def test_non_finite_exposure_cannot_black_out_the_photo() -> None:
+    """A broken profile must not multiply every pixel into NaN."""
+    rgb = np.full((2, 2, 3), 30000, dtype=np.uint16)
+
+    for exposure in (float("nan"), float("inf"), float("-inf")):
+        assert int(CameraProfile("bad", exposure=exposure).apply(rgb).min()) == 30000
+
+
+def test_profile_from_dict_rejects_non_finite_fields() -> None:
+    with pytest.raises(ValueError):
+        CameraProfile.from_dict({"exposure": float("nan")})
+    with pytest.raises(ValueError):
+        CameraProfile.from_dict({"matrix": [[float("nan"), 0, 0], [0, 1, 0], [0, 0, 1]]})
+
+
 def test_profile_json_round_trip_and_validation(tmp_path: Path) -> None:
     path = tmp_path / "camera.json"
     path.write_text(

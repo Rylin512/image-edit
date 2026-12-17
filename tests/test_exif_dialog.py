@@ -79,6 +79,35 @@ def test_valid_values_are_accepted(qapp) -> None:
     assert dialog.result() == QDialog.DialogCode.Accepted
 
 
+@pytest.mark.parametrize("text", ["nan", "NaN", "inf", "-inf", "1e400"])
+def test_non_finite_gps_is_rejected(qapp, monkeypatch, text: str) -> None:
+    """float() parses "nan"; every comparison with NaN is false, so the range
+    check let it through and it was written into the file as a coordinate."""
+    warnings: list[tuple] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args, **kwargs: warnings.append(args))
+    dialog = ExifDialog(_metadata())
+
+    dialog._latitude.setText(text)
+    dialog._validate_and_accept()
+
+    assert warnings
+    assert dialog.result() != QDialog.DialogCode.Accepted
+
+
+@pytest.mark.parametrize("text", ["nan", "inf", "1e400", "abc"])
+def test_optional_float_drops_non_finite_and_unparseable_input(text: str) -> None:
+    from app.ui.exif_dialog import _optional_float
+
+    assert _optional_float(text, -90.0, 90.0) is None
+
+
+def test_optional_float_clamps_a_finite_value() -> None:
+    from app.ui.exif_dialog import _optional_float
+
+    assert _optional_float("120", -90.0, 90.0) == 90.0
+    assert _optional_float("  -45.5 ", -90.0, 90.0) == -45.5
+
+
 def test_dialog_without_metadata_starts_blank(qapp) -> None:
     dialog = ExifDialog(None)
 

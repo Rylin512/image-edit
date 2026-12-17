@@ -117,13 +117,21 @@ class RecognitionPanel(QWidget):
         self.adjustSize()
 
     def set_threshold(self, value: float) -> None:
+        # Clamp to the slider's own range first: a value outside it makes
+        # setValue() silently clamp while the label would show the raw number,
+        # so the two widgets disagreed about the current threshold.
+        percent = min(self._threshold.maximum(), max(self._threshold.minimum(), round(value * 100)))
         self._threshold.blockSignals(True)
-        self._threshold.setValue(round(value * 100))
+        self._threshold.setValue(percent)
         self._threshold.blockSignals(False)
-        self._threshold_label.setText(f"阈值 {round(value * 100)}%")
+        self._threshold_label.setText(f"阈值 {percent}%")
 
     def set_values(self, threshold: float, feather: int, invert: bool) -> None:
         self.set_threshold(threshold)
+        # Clamp for the same reason as the threshold: setValue() silently
+        # clamps, so the label would otherwise report a value the slider is not
+        # showing.
+        feather = min(self._feather.maximum(), max(self._feather.minimum(), feather))
         self._feather.blockSignals(True)
         self._feather.setValue(feather)
         self._feather.blockSignals(False)

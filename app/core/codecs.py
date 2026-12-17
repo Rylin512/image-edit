@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from PySide6.QtCore import QBuffer, QIODevice
-from PySide6.QtGui import QImage, QImageWriter
+from PySide6.QtGui import QColor, QImage, QImageWriter, QPainter
 
 from app.core import depth, depth_io
 from app.core.formats import module_available
@@ -61,6 +61,10 @@ class EncoderSpec:
     module: str = ""
     hint: str = ""
     priority: int = 0
+    # Formats without an alpha channel need transparent pixels composited onto
+    # a background first. Leaving the colour underneath made a cut-out saved as
+    # JPEG show the old background as a pink halo.
+    keeps_alpha: bool = True
 
     def mode(self, key: str) -> ModeSpec | None:
         return next((mode for mode in self.modes if mode.key == key), None)
@@ -136,6 +140,23 @@ def format_filter(spec: EncoderSpec) -> str:
     return f"{spec.label} 图片 (*{spec.suffix})"
 
 
+def _flatten_alpha(image: QImage, background: QColor | None = None) -> QImage:
+    """Composite the image onto an opaque background.
+
+    A cut-out keeps the original colour under its transparent pixels, so an
+    encoder that drops the alpha channel reveals that colour: saving to JPEG
+    showed the removed background as a coloured fringe around the subject.
+    """
+    if not image.hasAlphaChannel():
+        return image
+    flat = QImage(image.size(), QImage.Format.Format_RGB32)
+    flat.fill(background or QColor(255, 255, 255))
+    painter = QPainter(flat)
+    painter.drawImage(0, 0, image)
+    painter.end()
+    return flat
+
+
 def encode_image(
     image: QImage,
     spec: EncoderSpec,
@@ -146,6 +167,8 @@ def encode_image(
     if image.isNull():
         raise ValueError("没有可导出的图片")
     values = normalise_params(spec, mode, params)
+    if not spec.keeps_alpha and image.hasAlphaChannel():
+        image = _flatten_alpha(image)
 
     if spec.key in {"png", "tiff"}:
         requested = values.get("depth", "auto")
@@ -303,6 +326,7 @@ def _register_builtins() -> None:
                 ),
             ),
             "qt",
+            keeps_alpha=False,
         )
     )
     register_encoder(
@@ -353,6 +377,7 @@ def _register_builtins() -> None:
             "bmp",
             (ModeSpec(LOSSLESS, "无损压缩"),),
             "qt",
+            keeps_alpha=False,
         )
     )
 
@@ -375,6 +400,7 @@ def _register_builtins() -> None:
             module="PIL",
             hint="pip install .[formats]",
             priority=10,
+            keeps_alpha=False,
         )
     )
     register_encoder(

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,9 @@ from pathlib import Path
 import numpy as np
 
 logger = logging.getLogger(__name__)
+
+# Exposure is expressed in stops; beyond ±5 the result is pure black or white.
+MAX_EXPOSURE = 5.0
 
 IDENTITY_MATRIX = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
 WHITE_BALANCE_MODES = (
@@ -55,6 +59,13 @@ class CameraProfile:
     def is_identity(self) -> bool:
         return self.matrix == IDENTITY_MATRIX and self.exposure == 0.0
 
+    def safe_exposure(self) -> float:
+        """The exposure clamped and guaranteed finite, for direct construction."""
+        exposure = float(self.exposure)
+        if not math.isfinite(exposure):
+            return 0.0
+        return max(-MAX_EXPOSURE, min(MAX_EXPOSURE, exposure))
+
     @classmethod
     def from_dict(cls, payload: dict, *, source: str = "") -> CameraProfile:
         matrix = payload.get(
@@ -64,11 +75,19 @@ class CameraProfile:
         rows = [list(map(float, row)) for row in matrix]
         if len(rows) != 3 or any(len(row) != 3 for row in rows):
             raise ValueError("camera profile matrix must be 3x3")
+        if not all(math.isfinite(value) for row in rows for value in row):
+            raise ValueError("camera profile matrix must contain finite numbers")
         name = str(payload.get("name") or Path(source).stem or "未命名配置")
+        exposure = float(payload.get("exposure", 0.0))
+        # A non-finite exposure slips through the clamp in RawOptions (min/max
+        # with NaN keeps one bound) and then multiplies every pixel, turning the
+        # photo pure black or pure white with no error to explain it.
+        if not math.isfinite(exposure):
+            raise ValueError("camera profile exposure must be a finite number")
         return cls(
             name=name,
             matrix=tuple(value for row in rows for value in row),
-            exposure=float(payload.get("exposure", 0.0)),
+            exposure=exposure,
             camera=str(payload.get("camera", "")),
             source=source,
         )
@@ -81,8 +100,9 @@ class CameraProfile:
         linear = _to_linear(values)
         matrix = np.asarray(self.matrix, dtype=np.float32).reshape(3, 3)
         linear = linear @ matrix.T
-        if self.exposure:
-            linear = linear * (2.0**self.exposure)
+        exposure = self.safe_exposure()
+        if exposure:
+            linear = linear * (2.0**exposure)
         srgb = _to_srgb(linear)
         return np.rint(srgb * 65535.0).astype(np.uint16)
 
@@ -98,7 +118,10 @@ class RawOptions:
     def normalised(self) -> RawOptions:
         wb = self.white_balance if self.white_balance in dict(WHITE_BALANCE_MODES) else "camera"
         algorithm = self.demosaic if self.demosaic in dict(DEMOSAIC_ALGORITHMS) else "AHD"
-        exposure = max(-5.0, min(5.0, float(self.exposure)))
+        exposure = float(self.exposure)
+        if not math.isfinite(exposure):
+            exposure = 0.0
+        exposure = max(-MAX_EXPOSURE, min(MAX_EXPOSURE, exposure))
         return RawOptions(wb, exposure, algorithm, self.profile, self.no_auto_bright)
 
 
