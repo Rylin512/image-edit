@@ -59,6 +59,22 @@ def test_opencv_quality_on_labelled_photos() -> None:
     assert precision >= 0.80, f"precision dropped to {precision:.2f}"
 
 
+def test_scrfd_quality_on_labelled_photos() -> None:
+    """A lower score cut for masks must not cost precision on ordinary faces."""
+    if not any(spec.key == "scrfd" for spec in faces.available_detectors()):
+        pytest.skip("SCRFD needs onnxruntime and the bundled model")
+    detected, matched, annotated = score("scrfd")
+
+    precision = matched / detected if detected else 0.0
+    recall = matched / annotated if annotated else 0.0
+    print(f"scrfd: detected={detected} matched={matched} annotated={annotated}")
+    print(f"       precision={precision:.2f} recall={recall:.2f}")
+
+    assert annotated >= 20
+    assert recall >= 0.95, f"recall dropped to {recall:.2f}"
+    assert precision >= 0.95, f"precision dropped to {precision:.2f}"
+
+
 def test_fallback_never_floods_the_result() -> None:
     """The built-in detector is allowed to miss faces, never to invent a crowd."""
     for name, truths in load_annotated():

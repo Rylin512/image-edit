@@ -12,6 +12,7 @@ from app.core import faces
 
 SAMPLE_DIR = Path(__file__).parent / "data" / "faces"
 REPORT = Path(__file__).parent / "data" / "faces" / "samples.json"
+MASKED_GAME = SAMPLE_DIR / "masked_game.jpg"
 
 
 def load_report() -> dict:
@@ -62,6 +63,24 @@ def test_random_photos_do_not_produce_faces() -> None:
 
     assert faces.detect_faces(rng_image, detector="builtin") == []
     assert faces.detect_faces(flat, detector="builtin") == []
+
+
+def test_masked_faces_on_a_game_screenshot_are_found() -> None:
+    """A balaclava hides most of a face and pushes the detector score down.
+
+    At the old 0.6 cut this five-character screenshot produced only two
+    boxes, so the user could not select the other three at all.
+    """
+    if not any(spec.key == "scrfd" for spec in faces.available_detectors()):
+        pytest.skip("SCRFD needs onnxruntime and the bundled model")
+    image = QImage(str(MASKED_GAME))
+    assert not image.isNull()
+
+    found = faces.detect_faces(image, detector="scrfd")
+
+    assert len(found) == 5
+    centres = sorted(face.rect.center().x() for face in found)
+    assert centres[0] < 200 and centres[-1] > 1100
 
 
 def test_a_portrait_touching_the_bottom_edge_is_found() -> None:
